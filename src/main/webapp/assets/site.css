@@ -1,0 +1,54 @@
+:root {
+    color-scheme: light;
+    font-family: system-ui, "Microsoft YaHei", sans-serif;
+    color: #16332e;
+    background: #f3f6f4;
+}
+
+body {
+    margin: 0;
+}
+
+main {
+    max-width: 56rem;
+    margin-inline: auto;
+    padding: clamp(2rem, 7vw, 5rem) 1.25rem;
+}
+
+h1 {
+    margin: 0;
+    font-size: clamp(1.75rem, 5vw, 3rem);
+    line-height: 1.15;
+}
+
+p, dd {
+    line-height: 1.65;
+}
+
+.notice {
+    margin-block: 2rem;
+    padding: .75rem 1rem;
+    background: #e2eee6;
+    border-inline-start: .25rem solid #2c7458;
+}
+
+dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: 1rem;
+}
+
+dl > div {
+    padding: 1rem;
+    background: white;
+    border: 1px solid #d5e2da;
+    border-radius: .5rem;
+}
+
+dt {
+    font-weight: 700;
+}
+
+dd {
+    margin: .35rem 0 0;
+}
