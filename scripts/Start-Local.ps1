@@ -1,13 +1,15 @@
 #Requires -Version 7.0
 param(
     [Parameter(Mandatory)] [string]$TomcatHome,
-    [ValidateRange(1024, 65535)] [int]$Port = 18081
+    [ValidateRange(1024, 65535)] [int]$Port = 18081,
+    [string]$H2Jar,
+    [string]$DataDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $tomcat = (Resolve-Path -LiteralPath $TomcatHome).Path
-& (Join-Path $PSScriptRoot 'Build.ps1') -TomcatHome $tomcat
+& (Join-Path $PSScriptRoot 'Build.ps1') -TomcatHome $tomcat -H2Jar $H2Jar
 
 $base = Join-Path $project "target/tomcat-$Port"
 foreach ($directory in @('conf', 'logs', 'temp', 'webapps', 'work')) {
@@ -34,8 +36,10 @@ Copy-Item -LiteralPath (Join-Path $project 'target/campus-activity-system.war') 
 $classpath = @((Join-Path $tomcat 'bin/bootstrap.jar'), (Join-Path $tomcat 'bin/tomcat-juli.jar')) -join [IO.Path]::PathSeparator
 $loggingConfig = Join-Path $base 'conf/logging.properties'
 $tempDirectory = Join-Path $base 'temp'
+if (!$DataDirectory) { $DataDirectory = Join-Path $base 'data' }
+$dataPath = (New-Item -ItemType Directory -Path $DataDirectory -Force).FullName
 Write-Host "Starting Tomcat at http://127.0.0.1:$Port/campus-activity-system/ (Ctrl+C to stop)"
-& java "-Dcatalina.home=$tomcat" "-Dcatalina.base=$base" "-Djava.io.tmpdir=$tempDirectory" `
+& java "-Dcatalina.home=$tomcat" "-Dcatalina.base=$base" "-Djava.io.tmpdir=$tempDirectory" "-Dcampus.dataDir=$dataPath" `
     "-Djava.util.logging.config.file=$loggingConfig" '-Djava.util.logging.manager=org.apache.juli.ClassLoaderLogManager' `
     -classpath $classpath org.apache.catalina.startup.Bootstrap start
 if ($LASTEXITCODE -ne 0) { throw "Tomcat exited with code $LASTEXITCODE." }

@@ -10,6 +10,22 @@
         <servlet-name>health</servlet-name>
         <url-pattern>/health</url-pattern>
     </servlet-mapping>
+    <servlet>
+        <servlet-name>activities</servlet-name>
+        <servlet-class>edu.campus.activity.ActivityServlet</servlet-class>
+        <load-on-startup>2</load-on-startup>
+    </servlet>
+    <servlet-mapping>
+        <servlet-name>activities</servlet-name>
+        <url-pattern>/app/*</url-pattern>
+    </servlet-mapping>
+    <session-config>
+        <session-timeout>30</session-timeout>
+        <cookie-config>
+            <http-only>true</http-only>
+        </cookie-config>
+        <tracking-mode>COOKIE</tracking-mode>
+    </session-config>
     <welcome-file-list>
         <welcome-file>index.html</welcome-file>
     </welcome-file-list>
