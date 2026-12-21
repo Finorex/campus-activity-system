@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -17,6 +18,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 final class CampusStore {
     enum Role {
@@ -43,16 +45,24 @@ final class CampusStore {
     record Draft(String title, String category, String location, String description,
                  LocalDateTime registrationStart, LocalDateTime registrationEnd,
                  LocalDateTime eventStart, LocalDateTime eventEnd, int capacity) {}
-    record Activity(long id, Draft details, Status status, int registered, Enrollment enrollment) {}
-    record Attendee(String name, String username, LocalDateTime registeredAt) {}
-    record Roster(String title, List<Attendee> attendees) {}
+    enum CheckInResult { SUCCESS, MISSING, OUTSIDE_EVENT, NOT_REGISTERED, DUPLICATE, EXPIRED, WRONG_CODE }
+
+    record Activity(long id, Draft details, Status status, int registered, Enrollment enrollment,
+                    LocalDateTime checkedInAt) {}
+    record Attendee(String name, String username, LocalDateTime registeredAt, LocalDateTime checkedInAt) {}
+    record Roster(long id, String title, Status status, LocalDateTime start, LocalDateTime end,
+                  String code, LocalDateTime expiresAt, List<Attendee> attendees) {}
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    static final int CODE_MINUTES = 5;
 
     private static final String LIST = """
             SELECT a.*, (SELECT COUNT(*) FROM registrations r
               WHERE r.activity_id = a.id AND r.status = 'REGISTERED') AS registered,
-              mine.status AS enrollment
+              mine.status AS enrollment, att.checked_in_at
             FROM activities a
             LEFT JOIN registrations mine ON mine.activity_id = a.id AND mine.student_id = ?
+            LEFT JOIN attendance att ON att.activity_id = a.id AND att.student_id = mine.student_id
             """;
 
     private final JdbcDataSource source = new JdbcDataSource();
@@ -81,6 +91,7 @@ final class CampusStore {
             seedUser(connection, "demo-student", "演示学生一", Role.STUDENT, password);
             seedUser(connection, "demo-student2", "演示学生二", Role.STUDENT, password);
             boolean newOrganizer = seedUser(connection, "demo-organizer", "演示组织者", Role.ORGANIZER, password);
+            boolean newSecondOrganizer = seedUser(connection, "demo-organizer2", "演示组织者二", Role.ORGANIZER, password);
             seedUser(connection, "demo-admin", "演示管理员", Role.ADMIN, password);
             if (newOrganizer) {
                 long organizer = userId(connection, "demo-organizer");
@@ -90,6 +101,23 @@ final class CampusStore {
                         "交流校园摄影作品并分享拍摄经验。", now.minusDays(1), now.plusDays(6),
                         now.plusDays(7), now.plusDays(7).plusHours(2), 20);
                 review(connection, insertActivity(connection, organizer, example), reviewer, Status.APPROVED);
+            }
+            if (newSecondOrganizer) {
+                LocalDateTime now = now().withSecond(0).withNano(0);
+                Draft onsite = new Draft("现场签到体验课", "讲座", "图书馆报告厅",
+                        "请在现场向组织者获取六位签到码。", now.minusDays(2), now.minusHours(1),
+                        now.minusMinutes(10), now.plusHours(3), 20);
+                long id = insertActivity(connection, userId(connection, "demo-organizer"), onsite);
+                review(connection, id, userId(connection, "demo-admin"), Status.APPROVED);
+                try (PreparedStatement insert = connection.prepareStatement("""
+                        INSERT INTO registrations (activity_id, student_id, status, changed_at)
+                        VALUES (?, ?, 'REGISTERED', ?)
+                        """)) {
+                    insert.setLong(1, id);
+                    insert.setLong(2, userId(connection, "demo-student"));
+                    insert.setObject(3, now.minusHours(2));
+                    insert.executeUpdate();
+                }
             }
             return null;
         });
@@ -130,28 +158,35 @@ final class CampusStore {
     Roster roster(long organizer, long activity) throws SQLException {
         try (Connection connection = source.getConnection();
              PreparedStatement title = connection.prepareStatement(
-                     "SELECT title FROM activities WHERE organizer_id = ? AND id = ?")) {
+                     """
+                     SELECT a.title, a.status, a.event_start, a.event_end, w.checkin_code, w.expires_at
+                     FROM activities a LEFT JOIN checkin_windows w ON w.activity_id = a.id
+                     WHERE a.organizer_id = ? AND a.id = ?
+                     """)) {
             title.setLong(1, organizer);
             title.setLong(2, activity);
-            String name;
+            List<Attendee> attendees = new ArrayList<>();
+            Roster roster;
             try (ResultSet rows = title.executeQuery()) {
                 if (!rows.next()) return null;
-                name = rows.getString(1);
+                roster = new Roster(activity, rows.getString("title"), Status.valueOf(rows.getString("status")),
+                        rows.getObject("event_start", LocalDateTime.class), rows.getObject("event_end", LocalDateTime.class),
+                        rows.getString("checkin_code"), rows.getObject("expires_at", LocalDateTime.class), attendees);
             }
             try (PreparedStatement query = connection.prepareStatement("""
-                    SELECT u.display_name, u.username, r.changed_at
+                    SELECT u.display_name, u.username, r.changed_at, att.checked_in_at
                     FROM registrations r JOIN campus_users u ON u.id = r.student_id
+                    LEFT JOIN attendance att ON att.activity_id = r.activity_id AND att.student_id = r.student_id
                     WHERE r.activity_id = ? AND r.status = 'REGISTERED' ORDER BY r.changed_at, u.id
                     """)) {
                 query.setLong(1, activity);
-                List<Attendee> attendees = new ArrayList<>();
                 try (ResultSet rows = query.executeQuery()) {
                     while (rows.next()) {
                         attendees.add(new Attendee(rows.getString(1), rows.getString(2),
-                                rows.getObject(3, LocalDateTime.class)));
+                                rows.getObject(3, LocalDateTime.class), rows.getObject(4, LocalDateTime.class)));
                     }
                 }
-                return new Roster(name, attendees);
+                return roster;
             }
         }
     }
@@ -210,6 +245,88 @@ final class CampusStore {
         });
     }
 
+    private record Event(long owner, LocalDateTime start, LocalDateTime end) {
+        boolean ongoing(LocalDateTime time) {
+            return !time.isBefore(start) && time.isBefore(end);
+        }
+    }
+
+    // Registration, code rotation and attendance all lock the same activity first.
+    private static Event lockEvent(Connection connection, long activity) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement("""
+                SELECT organizer_id, event_start, event_end FROM activities
+                WHERE id = ? AND status = 'APPROVED' FOR UPDATE
+                """)) {
+            query.setLong(1, activity);
+            try (ResultSet rows = query.executeQuery()) {
+                return rows.next() ? new Event(rows.getLong(1), rows.getObject(2, LocalDateTime.class),
+                        rows.getObject(3, LocalDateTime.class)) : null;
+            }
+        }
+    }
+
+    private record Window(String code, LocalDateTime expiresAt) {}
+
+    private static Window window(Connection connection, long activity) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT checkin_code, expires_at FROM checkin_windows WHERE activity_id = ?")) {
+            query.setLong(1, activity);
+            try (ResultSet rows = query.executeQuery()) {
+                return rows.next() ? new Window(rows.getString(1), rows.getObject(2, LocalDateTime.class)) : null;
+            }
+        }
+    }
+
+    CheckInResult openCheckIn(long activity, long organizer) throws SQLException {
+        return transact(connection -> {
+            Event event = lockEvent(connection, activity);
+            if (event == null || event.owner() != organizer) return CheckInResult.MISSING;
+            LocalDateTime now = now();
+            if (!event.ongoing(now)) return CheckInResult.OUTSIDE_EVENT;
+            Window previous = window(connection, activity);
+            String code;
+            do {
+                code = String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
+            } while (previous != null && previous.code().equals(code));
+            LocalDateTime expires = now.withNano(0).plusMinutes(CODE_MINUTES);
+            try (PreparedStatement save = connection.prepareStatement("""
+                    MERGE INTO checkin_windows (activity_id, checkin_code, expires_at)
+                    KEY (activity_id) VALUES (?, ?, ?)
+                    """)) {
+                save.setLong(1, activity);
+                save.setString(2, code);
+                save.setObject(3, expires.isAfter(event.end()) ? event.end() : expires);
+                save.executeUpdate();
+            }
+            return CheckInResult.SUCCESS;
+        });
+    }
+
+    CheckInResult checkIn(long activity, long student, String code) throws SQLException {
+        return transact(connection -> {
+            Event event = lockEvent(connection, activity);
+            if (event == null) return CheckInResult.MISSING;
+            LocalDateTime now = now();
+            if (!event.ongoing(now)) return CheckInResult.OUTSIDE_EVENT;
+            if (enrollment(connection, activity, student) != Enrollment.REGISTERED) return CheckInResult.NOT_REGISTERED;
+            Window current = window(connection, activity);
+            if (current == null || !now.isBefore(current.expiresAt())) return CheckInResult.EXPIRED;
+            if (!current.code().equals(code)) return CheckInResult.WRONG_CODE;
+            try (PreparedStatement save = connection.prepareStatement("""
+                    INSERT INTO attendance (activity_id, student_id, checked_in_at)
+                    SELECT ?, ?, ? WHERE NOT EXISTS
+                      (SELECT 1 FROM attendance WHERE activity_id = ? AND student_id = ?)
+                    """)) {
+                save.setLong(1, activity);
+                save.setLong(2, student);
+                save.setObject(3, now);
+                save.setLong(4, activity);
+                save.setLong(5, student);
+                return save.executeUpdate() == 1 ? CheckInResult.SUCCESS : CheckInResult.DUPLICATE;
+            }
+        });
+    }
+
     private static Enrollment enrollment(Connection connection, long activity, long student) throws SQLException {
         try (PreparedStatement query = connection.prepareStatement(
                 "SELECT status FROM registrations WHERE activity_id = ? AND student_id = ?")) {
@@ -250,7 +367,8 @@ final class CampusStore {
                             rows.getInt("capacity"));
                     String state = rows.getString("enrollment");
                     result.add(new Activity(rows.getLong("id"), draft, Status.valueOf(rows.getString("status")),
-                            rows.getInt("registered"), state == null ? null : Enrollment.valueOf(state)));
+                            rows.getInt("registered"), state == null ? null : Enrollment.valueOf(state),
+                            rows.getObject("checked_in_at", LocalDateTime.class)));
                 }
             }
             return result;

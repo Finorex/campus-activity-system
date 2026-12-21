@@ -34,3 +34,17 @@ CREATE TABLE IF NOT EXISTS registrations (
 
 CREATE INDEX IF NOT EXISTS idx_registrations_student ON registrations(student_id);
 CREATE INDEX IF NOT EXISTS idx_activities_status_start ON activities(status, event_start);
+
+CREATE TABLE IF NOT EXISTS checkin_windows (
+    activity_id BIGINT PRIMARY KEY REFERENCES activities(id),
+    checkin_code CHAR(6) NOT NULL,
+    expires_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attendance (
+    activity_id BIGINT NOT NULL,
+    student_id BIGINT NOT NULL,
+    checked_in_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (activity_id, student_id),
+    FOREIGN KEY (activity_id, student_id) REFERENCES registrations(activity_id, student_id)
+);

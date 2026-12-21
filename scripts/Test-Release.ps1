@@ -101,6 +101,13 @@ function Assert-Hidden($Page, $Title) {
     }
 }
 
+function Read-CheckInCode($Page) {
+    Assert-Page $Page 200 '签到码已生成'
+    $match = [regex]::Match($Page.Content, "<strong class='checkin-code'>([0-9]{6})</strong>")
+    if (!$match.Success) { throw 'Expected a six-digit code visible to the event owner.' }
+    $match.Groups[1].Value
+}
+
 $server = $null
 try {
     $server = Start-TestServer
@@ -185,6 +192,40 @@ try {
     Assert-Page (Send-Form '/register' $otherStudent (Get-Page '/' $otherStudent) @{ activityId = $activity }) 200 '报名成功'
     Write-Host 'PASS: CSRF requirement, registration, duplicate and capacity checks, roster restriction, cancellation and seat reuse.'
 
+    $otherOwner = Open-Account 'demo-organizer2' '活动组织工作台'
+    $page = Get-Page '/registrations' $student
+    Assert-Page $page 200 '确认签到'
+    $onsite = Find-Activity $page '现场签到体验课'
+    $roster = "/roster?activityId=$onsite"
+    $event = @{ activityId = $onsite }
+    $inputCode = @{ activityId = $onsite; code = '000000' }
+    Assert-Page (Get-Page $roster $organizer) 200 '已签到 0 / 1'
+    Assert-Page (Get-Page $roster $otherOwner) 404 '未找到你管理的活动'
+    Assert-Page (Send-Form '/open-checkin' $otherOwner (Get-Page '/organizer' $otherOwner) $event) 404 '找不到可签到的活动'
+    Assert-Page (Send-Form '/open-checkin' $student $page $event) 403 '无权'
+    Assert-Page (Send-Form '/open-checkin' $organizer $organizerPage @{ activityId = $activity }) 409 '举办期间'
+    Assert-Page (Send-Form '/open-checkin' $organizer $organizerPage @{ activityId = $rejectedId }) 404 '找不到可签到的活动'
+    Assert-Page (Get-Page '/check-in' $student) 405 '请从页面提交'
+    Assert-Page (Send-Form '/check-in' $guest (Get-Page '/login' $guest) $inputCode) 401 '请先登录'
+    Assert-Page (Send-Form '/check-in' $admin $adminPage $inputCode) 403 '无权'
+    Assert-Page (Send-Form '/check-in' $student $page $inputCode) 409 '尚未生成或已过期'
+    Assert-Page (Send-Form '/check-in' $student $page @{ activityId = $onsite; code = '12x' }) 400 '六位数字'
+    $requestWithoutToken.Uri = "$($server.Base)/app/check-in"
+    $requestWithoutToken.Body = $inputCode
+    Assert-Page (Invoke-WebRequest @requestWithoutToken) 403 '表单已失效'
+    Write-Host 'PASS: owner isolation, event status/time, method, session, role, CSRF, unopened and malformed code.'
+
+    $inputCode.code = Read-CheckInCode (Send-Form '/open-checkin' $organizer $organizerPage $event)
+    $newCode = Read-CheckInCode (Send-Form '/open-checkin' $organizer $organizerPage $event)
+    Assert-Page (Send-Form '/check-in' $student $page $inputCode) 409 '签到码不正确'
+    $inputCode.code = $newCode
+    Assert-Page (Send-Form '/check-in' $otherStudent (Get-Page '/' $otherStudent) $inputCode) 403 '只有已报名'
+    Assert-Page (Get-Page $roster $organizer) 200 '已签到 0 / 1 · 未签到 1 · 到场率 0.0%'
+    Assert-Page (Send-Form '/check-in' $student $page $inputCode) 200 '签到成功'
+    Assert-Page (Send-Form '/check-in' $student $page $inputCode) 409 '请勿重复提交'
+    Assert-Page (Get-Page $roster $organizer) 200 '已签到 1 / 1 · 未签到 0 · 到场率 100.0%'
+    Write-Host 'PASS: old code rejected, unregistered denied, attendance 0/1 -> 1/1, duplicate rejected.'
+
     Stop-TestServer $server
     $server = $null
     $server = Start-TestServer
@@ -195,7 +236,10 @@ try {
     Assert-Page $afterRestart 200 '已报名'
     $student = Open-Account 'demo-student' '演示学生一'
     Assert-Page (Get-Page '/registrations' $student) 200 '已取消'
-    Write-Host 'PASS: activity and both registration states persist across a server restart.'
+    Assert-Page (Get-Page '/registrations' $student) 200 '已签到 ·'
+    $organizer = Open-Account 'demo-organizer' '活动组织工作台'
+    Assert-Page (Get-Page $roster $organizer) 200 '已签到 1 / 1'
+    Write-Host 'PASS: activity, registration states, check-in and attendance persist across a server restart.'
 } catch {
     if ($server) {
         Stop-TestServer $server
@@ -207,3 +251,13 @@ try {
 } finally {
     Stop-TestServer $server
 }
+
+$classes = Join-Path $data 'test-classes'
+$source = Join-Path $project 'src/main/java/edu/campus/activity'
+if (!$H2Jar) { $H2Jar = Join-Path $project 'target/dependencies/h2-2.4.240.jar' }
+$classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
+& javac --release 17 -encoding UTF-8 -cp $classpath -d $classes (Join-Path $source 'CampusStore.java') `
+    (Join-Path $source 'Passwords.java') (Join-Path $project 'tests/CheckInCheck.java')
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile the check-in test.' }
+& java -cp $classpath edu.campus.activity.CheckInCheck (Join-Path $data 'clock-db')
+if ($LASTEXITCODE -ne 0) { throw 'Check-in boundary or concurrency test failed.' }

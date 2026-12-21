@@ -3,11 +3,13 @@ package edu.campus.activity;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Locale;
 
 import static edu.campus.activity.CampusStore.*;
 
 final class Pages {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter PRECISE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private final String context;
     private final User user;
     private final String csrf;
@@ -69,7 +71,7 @@ final class Pages {
         StringBuilder cards = new StringBuilder();
         for (Activity activity : activities) {
             cards.append(card(activity, activity.status().label,
-                    link("/roster?activityId=" + activity.id(), "查看报名名单")));
+                    link("/roster?activityId=" + activity.id(), "签到与报名名单")));
         }
         return page("活动组织工作台", submission + "<h2>我提交的活动</h2>" + grid(cards, "暂无提交的活动。"));
     }
@@ -93,19 +95,40 @@ final class Pages {
         return page("我的报名", grid(cards, "暂无报名记录。") + "<p>" + link("/", "浏览校园活动") + "</p>");
     }
 
-    String roster(Roster roster) {
+    String roster(Roster roster, LocalDateTime now) {
         StringBuilder rows = new StringBuilder();
+        int present = 0;
         for (Attendee attendee : roster.attendees()) {
+            if (attendee.checkedInAt() != null) present++;
             rows.append("<tr><td>").append(escape(attendee.name())).append("</td><td>")
                     .append(escape(attendee.username())).append("</td><td>")
-                    .append(time(attendee.registeredAt())).append("</td></tr>");
+                    .append(time(attendee.registeredAt())).append("</td><td>")
+                    .append(attendee.checkedInAt() == null ? "未签到" : PRECISE.format(attendee.checkedInAt()))
+                    .append("</td></tr>");
         }
+        int total = roster.attendees().size();
+        String rate = total == 0 ? "—" : String.format(Locale.ROOT, "%.1f%%", present * 100.0 / total);
+        String stats = "<p class='notice'>已签到 " + present + " / " + total + " · 未签到 " + (total - present)
+                + " · 到场率 " + rate + "</p>";
         String content = rows.isEmpty() ? "<p class='notice'>暂无有效报名。</p>" : """
-                <table><thead><tr><th scope="col">学生</th><th scope="col">账号</th>
-                <th scope="col">报名时间</th></tr></thead><tbody>%s</tbody></table>
+                <div class="scroll"><table><thead><tr><th scope="col">学生</th><th scope="col">账号</th>
+                <th scope="col">报名时间</th><th scope="col">签到时间</th></tr></thead><tbody>%s</tbody></table></div>
                 """.formatted(rows);
-        return page("报名名单", "<h2>" + escape(roster.title()) + "</h2>" + content
+        return page("签到与报名名单", "<h2>" + escape(roster.title()) + "</h2>" + checkInPanel(roster, now)
+                + stats + link("/roster?activityId=" + roster.id(), "刷新到场统计") + content
                 + "<p>" + link("/organizer", "返回组织工作台") + "</p>");
+    }
+
+    private String checkInPanel(Roster roster, LocalDateTime now) {
+        if (roster.status() != Status.APPROVED) return "<p>活动尚未通过审核。</p>";
+        if (now.isBefore(roster.start())) return "<p>可在 " + time(roster.start()) + " 活动开始后生成签到码。</p>";
+        if (!now.isBefore(roster.end())) return "<p>活动已结束，签到已关闭。</p>";
+        boolean valid = roster.code() != null && now.isBefore(roster.expiresAt());
+        String hint = valid ? "<strong class='checkin-code'>" + escape(roster.code()) + "</strong>有效至 "
+                + PRECISE.format(roster.expiresAt()) + "（北京时间），换码后原码立即失效。"
+                : "签到码最长有效 " + CODE_MINUTES + " 分钟，活动结束时自动失效。";
+        return form("/open-checkin", "stack form-panel") + activityField(roster.id()) + "<div>" + hint + "</div>"
+                + "<button>" + (valid ? "更换签到码" : "生成签到码") + "</button></form>";
     }
 
     String problem(String detail, String back) {
@@ -118,6 +141,15 @@ final class Pages {
         boolean before = now.isBefore(activity.details().registrationStart());
         boolean after = !now.isBefore(activity.details().registrationEnd());
         if (registered) {
+            if (activity.checkedInAt() != null) return "<p class='notice'>已签到 · " + PRECISE.format(activity.checkedInAt()) + "</p>";
+            if (!now.isBefore(activity.details().eventEnd())) return "<p>活动已结束 · 未签到</p>";
+            if (!now.isBefore(activity.details().eventStart())) {
+                return form("/check-in", "stack") + activityField(activity.id()) + """
+                        <label>现场签到码<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                            autocomplete="off" placeholder="请输入六位数字" required></label>
+                        <button>确认签到</button></form>
+                        """;
+            }
             return after ? "<p>已报名 · 报名已截止</p>" : form("/cancel", "")
                     + activityField(activity.id()) + "<button class='secondary'>取消报名</button></form>";
         }

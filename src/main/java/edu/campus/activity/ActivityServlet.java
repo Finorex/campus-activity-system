@@ -86,9 +86,9 @@ public final class ActivityServlet extends HttpServlet {
                 long owner = require(user, Role.ORGANIZER).id();
                 Roster roster = store.roster(owner, positiveNumber(request.getParameter("activityId")));
                 if (roster == null) throw new Problem(404, "未找到你管理的活动。", "/organizer");
-                yield pages.roster(roster);
+                yield pages.roster(roster, now);
             }
-            case "/logout", "/submit", "/review", "/register", "/cancel" -> {
+            case "/logout", "/submit", "/review", "/register", "/cancel", "/open-checkin", "/check-in" -> {
                 response.setHeader("Allow", "POST");
                 throw new Problem(405, "请从页面提交此操作。", "/");
             }
@@ -155,6 +155,26 @@ public final class ActivityServlet extends HttpServlet {
                     case DUPLICATE -> throw new Problem(409, "你已经报名此活动。", "/registrations");
                     case FULL -> throw new Problem(409, "报名名额已满。", "/");
                     case NOT_REGISTERED -> throw new Problem(409, "没有可取消的报名。", "/registrations");
+                }
+            }
+            case "/open-checkin", "/check-in" -> {
+                boolean opening = route.equals("/open-checkin");
+                long actor = require(user, opening ? Role.ORGANIZER : Role.STUDENT).id();
+                long activity = positiveNumber(request.getParameter("activityId"));
+                String back = opening ? "/roster?activityId=" + activity : "/registrations";
+                String code = request.getParameter("code");
+                if (!opening && (code == null || !code.matches("[0-9]{6}"))) {
+                    throw new Problem(400, "请输入六位数字签到码。", back);
+                }
+                CheckInResult result = opening ? store.openCheckIn(activity, actor) : store.checkIn(activity, actor, code);
+                switch (result) {
+                    case SUCCESS -> redirect(request, response, back, opening ? "签到码已生成。" : "签到成功。");
+                    case MISSING -> throw new Problem(404, "找不到可签到的活动。", opening ? "/organizer" : "/");
+                    case OUTSIDE_EVENT -> throw new Problem(409, "仅在活动举办期间开放签到。", back);
+                    case NOT_REGISTERED -> throw new Problem(403, "只有已报名的学生可以签到。", back);
+                    case DUPLICATE -> throw new Problem(409, "你已签到，请勿重复提交。", back);
+                    case EXPIRED -> throw new Problem(409, "签到码尚未生成或已过期，请联系组织者。", back);
+                    case WRONG_CODE -> throw new Problem(409, "签到码不正确，请确认最新签到码。", back);
                 }
             }
             default -> throw new Problem(404, "找不到此操作。", "/");
