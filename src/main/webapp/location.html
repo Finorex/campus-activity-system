@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>手机定位试验 · 校园活动</title>
+    <link rel="stylesheet" href="assets/site.css">
+    <script src="assets/location.js" defer></script>
+</head>
+<body>
+    <main class="workspace">
+        <p class="category">校园活动 · 签到准备</p>
+        <h1>手机定位试验</h1>
+        <p>点击按钮后，浏览器会尝试获取一次位置。这里只显示定位精度和采样时间，不保存或上传坐标，也不会产生签到记录。</p>
+        <dl>
+            <div><dt>访问环境</dt><dd id="environment">检测中</dd></div>
+            <div><dt>定位精度</dt><dd id="accuracy">—</dd></div>
+            <div><dt>设备采样时间</dt><dd id="sample-time">—</dd></div>
+        </dl>
+        <button id="locate" disabled>开始定位</button>
+        <p class="notice" role="status" id="result">请启用 JavaScript 后再试。</p>
+        <p>精度数值越小，估计误差越小。可在室内和室外分别测试，记录设备、授权状态和精度。</p>
+    </main>
+</body>
+</html>

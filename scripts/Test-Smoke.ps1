@@ -14,6 +14,13 @@ if ($stylesheet.StatusCode -ne 200 -or $stylesheet.Headers['Content-Type'] -notm
     throw 'The homepage stylesheet did not load as CSS.'
 }
 
+$locationPage = Invoke-WebRequest -Uri "$base/location.html" -TimeoutSec 10
+$locationScript = Invoke-WebRequest -Uri "$base/assets/location.js" -TimeoutSec 10
+if (!$homePage.Content.Contains('href="location.html"') -or !$locationPage.Content.Contains('src="assets/location.js"') -or
+    $locationScript.Headers['Content-Type'] -notmatch 'javascript') {
+    throw 'The location probe or its script did not load.'
+}
+
 $health = Invoke-WebRequest -Uri "$base/health" -TimeoutSec 10
 if ($health.StatusCode -ne 200 -or $health.Headers['Content-Type'] -notmatch 'application/json' -or
     (ConvertFrom-Json -InputObject $health.Content).status -ne 'ok') {
@@ -23,4 +30,4 @@ if ($health.StatusCode -ne 200 -or $health.Headers['Content-Type'] -notmatch 'ap
 $missing = Invoke-WebRequest -Uri "$base/not-a-project-route" -TimeoutSec 10 -SkipHttpErrorCheck
 if ($missing.StatusCode -ne 404) { throw 'Unknown paths must return HTTP 404.' }
 
-Write-Host 'PASS: homepage, stylesheet, health JSON, and unknown path.'
+Write-Host 'PASS: homepage, stylesheet, location probe, health JSON, and unknown path.'
