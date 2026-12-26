@@ -44,17 +44,18 @@ function Test-AccessRules {
     $organizer = Open-Account 'demo-organizer2' '活动组织工作台'
     $admin = Open-Account 'demo-admin' '活动审核工作台'
     $cases = @(
-        @(301, 'guest', $guest, '/login', '/check-in', 401, '请先登录')
-        @(302, 'not_registered', $other, '/', '/check-in', 403, '只有已报名')
-        @(303, 'other_organizer', $organizer, '/organizer', '/open-checkin', 404, '找不到可签到的活动')
-        @(304, 'expired', $student, '/', '/check-in', 409, '尚未生成或已过期')
-        @(305, 'repeat', $student, '/', '/check-in', 409, '请勿重复提交')
-        @(306, 'student_opens', $student, '/', '/open-checkin', 403, '无权')
-        @(307, 'admin_checks_in', $admin, '/admin', '/check-in', 403, '无权')
-        @(308, 'missing_csrf', $student, '/', '/check-in', 403, '表单已失效')
+        @(301, 'guest', $guest, '/login', '/check-in', 401, '请先登录'),
+        @(302, 'not_registered', $other, '/', '/check-in', 403, '只有已报名'),
+        @(303, 'other_organizer', $organizer, '/organizer', '/open-checkin', 404, '找不到可签到的活动'),
+        @(304, 'expired', $student, '/', '/check-in', 409, '尚未生成或已过期'),
+        @(305, 'repeat', $student, '/', '/check-in', 409, '请勿重复提交'),
+        @(306, 'student_opens', $student, '/', '/open-checkin', 403, '无权'),
+        @(307, 'admin_checks_in', $admin, '/admin', '/check-in', 403, '无权'),
+        @(308, 'missing_csrf', $student, '/', '/check-in', 403, '表单已失效'),
         @(309, 'valid', $student, '/', '/check-in', 200, '签到成功')
     )
     foreach ($case in $cases) {
+        if ($case.Count -ne 7) { throw 'Expected seven fields per permission scenario.' }
         $id, $name, $session, $page, $path, $expected, $message = $case
         $fields = @{ activityId = $id; code = $code }
         if ($name -eq 'missing_csrf') {
@@ -82,7 +83,7 @@ $server = $null
 try {
     $server = Start-TestServer
     Wait-TestServer $server
-    Test-AccessRules | Export-Csv (Join-Path $out 'permissions.csv') -NoTypeInformation -UseQuotes AsNeeded
+    Test-AccessRules | Export-Csv (Join-Path $out 'permissions.csv') -UseQuotes AsNeeded
     Write-Host 'Saved HTTP permission results. Preparing 50 independent sessions.'
     Invoke-BaselineJava RegistrationLoad @(([uri]$server.Base).Port, $out)
 } finally {

@@ -28,7 +28,7 @@ $summary = foreach ($id in 201..204) {
         max_ms = $times[-1]; db_count = $db.registered; same_students = $namesMatch; pass = $valid
     }
 }
-$summary | Export-Csv (Join-Path $Results 'summary.csv') -NoTypeInformation -UseQuotes AsNeeded
+$summary | Export-Csv (Join-Path $Results 'summary.csv') -UseQuotes AsNeeded
 $summary | Format-Table -AutoSize
 $failures = foreach ($id in 301..309) {
     $http = $access | Where-Object activity -eq $id
