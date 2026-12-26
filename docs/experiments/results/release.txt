@@ -1,0 +1,8 @@
+PASS: homepage, stylesheet, location probe, health JSON, and unknown path.
+PASS: three role logins, access restrictions, draft validation, approval, rejection, registration window.
+PASS: CSRF requirement, registration, duplicate and capacity checks, roster restriction, cancellation and seat reuse.
+PASS: owner isolation, event status/time, method, session, role, CSRF, unopened and malformed code.
+PASS: old code rejected, unregistered denied, attendance 0/1 -> 1/1, duplicate rejected.
+PASS: activity, registration states, check-in and attendance persist across a server restart.
+PASS: start boundary, cancellation and exact expiry, database rows = 0.
+PASS: end boundary, two concurrent submissions, one success, one duplicate, database rows = 1.

@@ -63,6 +63,12 @@ pwsh -NoProfile -File scripts/Test-Release.ps1 -TomcatHome 'D:/tools/apache-tomc
 
 ## 开发与验收
 
+从 [实验基线报告](docs/experiments/baseline.md) 查看手机定位读数、围栏判定对照、并发报名和权限核对结果。在仓库根目录执行以下命令可生成一份新的实验数据。测试只在本机启动独立 Tomcat 和 H2，使用临时账号，不需要手机参与。
+
+```powershell
+pwsh -NoProfile -File scripts/Test-Baseline.ps1 -TomcatHome 'D:/tools/apache-tomcat-10.1.x'
+```
+
 - [项目范围与版本路线](docs/project-plan.md)列出三个角色、版本里程碑和功能调整流程。
 - [实验与验收计划](docs/validation-plan.md)列出电子围栏、报名并发与权限检查的用例，以及修复前后的取证要求。
 - [v0.1.0 验证记录](docs/v0.1.0-verification.md)保留项目骨架的运行结果。

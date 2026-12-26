@@ -1,0 +1,10 @@
+activity,scenario,expected,http,expected_message,matched
+301,guest,401,401,请先登录,True
+302,not_registered,403,403,只有已报名,True
+303,other_organizer,404,404,找不到可签到的活动,True
+304,expired,409,409,尚未生成或已过期,True
+305,repeat,409,409,请勿重复提交,True
+306,student_opens,403,403,无权,True
+307,admin_checks_in,403,403,无权,True
+308,missing_csrf,403,403,表单已失效,True
+309,valid,200,200,签到成功,True
