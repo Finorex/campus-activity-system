@@ -60,6 +60,29 @@ try {
         capacity = '1'
     }
     $organizerPage = Get-Page '/organizer' $organizer
+    Assert-Page $organizerPage 200 '用当前位置填入中心'
+    $fenced = $draft.Clone()
+    $fenced.title = '定位签到讲座'
+    $fenced.centerLat = '31.22'
+    Assert-Page (Send-Form '/submit' $organizer $organizerPage $fenced) 400 '完整填写围栏'
+    $fenced.centerLon = '121.47'
+    foreach ($bad in @('0', '2001', '1.5')) {
+        $fenced.radius = $bad
+        Assert-Page (Send-Form '/submit' $organizer $organizerPage $fenced) 400 '完整填写围栏'
+    }
+    $fenced.radius = '135'
+    $fenced.centerLat = 'NaN'
+    Assert-Page (Send-Form '/submit' $organizer $organizerPage $fenced) 400 '完整填写围栏'
+    $fenced.centerLat = '31.22'
+    Assert-Page (Send-Form '/submit' $organizer $organizerPage $fenced) 200 '半径 135 米'
+    $pending = Get-Page '/admin' $admin
+    Assert-Page $pending 200 '中心 31.22, 121.47'
+    $fenceId = Find-Activity $pending $fenced.title
+    Assert-Page (Send-Form '/review' $admin $pending @{activityId=$fenceId;decision='approve'}) 200 '审核结果已保存'
+    $catalog = Get-Page '/' $student
+    Assert-Page $catalog 200 '半径 135 米'
+    if ($catalog.Content.Contains('121.47')) { throw 'Student catalog exposed the fence center.' }
+    Write-Host 'PASS: fence settings, invalid inputs, review and student visibility.'
     $invalid = $draft.Clone()
     $invalid.eventEnd = $invalid.eventStart
     Assert-Page (Send-Form '/submit' $organizer $organizerPage $invalid) 400 '请检查报名和举办时段'
@@ -155,6 +178,7 @@ try {
     Wait-TestServer $server
     $otherStudent = Open-Account 'demo-student2' '演示学生二'
     $afterRestart = Get-Page '/registrations' $otherStudent
+    Assert-Page (Get-Page '/' $otherStudent) 200 '半径 135 米'
     Assert-Page $afterRestart 200 $draft.title
     Assert-Page $afterRestart 200 '已报名'
     $student = Open-Account 'demo-student' '演示学生一'
@@ -180,7 +204,7 @@ $source = Join-Path $project 'src/main/java/edu/campus/activity'
 if (!$H2Jar) { $H2Jar = Join-Path $project 'target/dependencies/h2-2.4.240.jar' }
 $classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
 & javac --release 17 -encoding UTF-8 -cp $classpath -d $classes (Join-Path $source 'CampusStore.java') `
-    (Join-Path $source 'Passwords.java') (Join-Path $project 'tests/CheckInCheck.java')
+    (Join-Path $source 'Passwords.java') (Join-Path $source 'Geofence.java') (Join-Path $project 'tests/CheckInCheck.java')
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the check-in test.' }
 & java -cp $classpath edu.campus.activity.CheckInCheck (Join-Path $data 'clock-db')
 if ($LASTEXITCODE -ne 0) { throw 'Check-in boundary or concurrency test failed.' }

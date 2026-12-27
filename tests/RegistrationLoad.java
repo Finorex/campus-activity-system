@@ -16,6 +16,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +28,19 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class RegistrationLoad {
     private static final Pattern CSRF = Pattern.compile("name='csrf' value='([^']+)'");
     private record Student(int id, HttpClient http, String csrf) {}
+
+    static Map<Integer, Integer> plan(int maxStudents) {
+        List<Integer> levels = List.of(50, 100, 200, 300, 400, 500);
+        if (!levels.contains(maxStudents)) throw new IllegalArgumentException("Invalid load level");
+        Map<Integer, Integer> rounds = new LinkedHashMap<>();
+        int activity = 201;
+        for (int level : levels) {
+            if (level > maxStudents) break;
+            for (int i = 0; i < 3; i++) rounds.put(activity++, level);
+            if (level == 50) rounds.put(activity++, 50); // 204 repeats one session.
+        }
+        return rounds;
+    }
 
     private static HttpRequest post(URI uri, String fields, int seconds) {
         return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(seconds))
@@ -41,8 +56,9 @@ public final class RegistrationLoad {
         return URLEncoder.encode(matcher.group(1), UTF_8);
     }
 
-    private static Student login(URI base, int id) throws Exception {
+    private static Student login(URI base, int id, java.util.concurrent.Executor executor) throws Exception {
         var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .executor(executor)
                 .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
         URI login = base.resolve("login");
         String fields = "username=test-" + id + "&password=" + URLEncoder.encode(System.getenv("BASELINE_PASSWORD"), UTF_8)
@@ -104,24 +120,29 @@ public final class RegistrationLoad {
 
     public static void main(String[] args) throws Exception {
         URI base = URI.create("http://127.0.0.1:" + Integer.parseInt(args[0]) + "/campus-activity-system/app/");
+        int max = Integer.parseInt(args[2]);
+        var rounds = plan(max);
         List<Student> students = new ArrayList<>();
         var loginPool = Executors.newFixedThreadPool(3);
-        try {
-            var logins = new ArrayList<java.util.concurrent.Future<Student>>();
-            for (int i = 101; i <= 150; i++) {
-                int id = i;
-                logins.add(loginPool.submit(() -> login(base, id)));
-            }
-            for (var login : logins) {
-                students.add(login.get());
-                if (students.size() % 10 == 0) System.out.println("Authenticated " + students.size() + "/50");
+        var io = Executors.newFixedThreadPool(24);
+        try (var out = new PrintWriter(Files.newBufferedWriter(Path.of(args[1], "requests.csv")))) {
+            out.println("activity,request,student,http,result,start_offset_ms,latency_ms");
+            for (var entry : rounds.entrySet()) {
+                int count = entry.getValue();
+                var logins = new ArrayList<java.util.concurrent.Future<Student>>();
+                for (int i = students.size(); i < count; i++) {
+                    int id = 101 + i;
+                    logins.add(loginPool.submit(() -> login(base, id, io)));
+                }
+                for (var login : logins) {
+                    students.add(login.get());
+                    if (students.size() % 25 == 0) System.out.println("Authenticated " + students.size() + "/" + max);
+                }
+                round(base, entry.getKey(), students, out);
             }
         } finally {
             loginPool.shutdownNow();
-        }
-        try (var out = new PrintWriter(Files.newBufferedWriter(Path.of(args[1], "requests.csv")))) {
-            out.println("activity,request,student,http,result,start_offset_ms,latency_ms");
-            for (int id = 201; id <= 204; id++) round(base, id, students, out);
+            io.shutdownNow();
         }
     }
 }

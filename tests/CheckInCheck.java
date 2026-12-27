@@ -56,8 +56,8 @@ public final class CheckInCheck {
         expect(SUCCESS, live.openCheckIn(id, owner));
         Roster first = live.roster(owner, id);
         expect(start.plusMinutes(5), first.expiresAt());
-        expect(NOT_REGISTERED, live.checkIn(id, cancelled, first.code()));
-        expect(EXPIRED, at(data, first.expiresAt()).checkIn(id, student, first.code()));
+        expect(NOT_REGISTERED, live.checkIn(id, cancelled, first.code(), null));
+        expect(EXPIRED, at(data, first.expiresAt()).checkIn(id, student, first.code(), null));
         count(data, 0);
         System.out.println("PASS: start boundary, cancellation and exact expiry, database rows = 0.");
 
@@ -68,7 +68,7 @@ public final class CheckInCheck {
         CyclicBarrier barrier = new CyclicBarrier(2);
         Callable<CheckInResult> submit = () -> {
             barrier.await(10, TimeUnit.SECONDS);
-            return last.checkIn(id, student, renewed.code());
+            return last.checkIn(id, student, renewed.code(), null);
         };
         var pool = Executors.newFixedThreadPool(2);
         try {
@@ -80,9 +80,28 @@ public final class CheckInCheck {
         }
         CampusStore closed = at(data, end);
         expect(OUTSIDE_EVENT, closed.openCheckIn(id, owner));
-        expect(OUTSIDE_EVENT, closed.checkIn(id, student, renewed.code()));
+        expect(OUTSIDE_EVENT, closed.checkIn(id, student, renewed.code(), null));
         expect(end.minusSeconds(1), closed.roster(owner, id).attendees().get(0).checkedInAt());
         count(data, 1);
         System.out.println("PASS: end boundary, two concurrent submissions, one success, one duplicate, database rows = 1.");
+
+        // Distinguish an organizer's actual center and radius from the 100 m experiment at (0,0).
+        long admin = setup.authenticate("demo-admin", password).id();
+        Geofence fence = new Geofence(31.22, 121.47, 135);
+        setup.submit(owner, new Draft("围栏联调", "讲座", "模拟场地", "非零坐标",
+                event.details().registrationStart(), event.details().registrationEnd(), start, end, 20, fence));
+        long site = setup.pending().stream().filter(a -> a.details().title().equals("围栏联调"))
+                .findFirst().orElseThrow().id();
+        expect(true, setup.review(site, admin, Status.APPROVED));
+        expect(BookingResult.SUCCESS, setup.register(site, student));
+        expect(SUCCESS, live.openCheckIn(site, owner));
+        String code = live.roster(owner, site).code();
+        expect(LOCATION_REQUIRED, live.checkIn(site, student, code, null));
+        expect(OUTSIDE_FENCE, live.checkIn(site, student, code, new Geofence.Fix(0, 0, 5)));
+        expect(RETRY_LOCATION, live.checkIn(site, student, code, new Geofence.Fix(31.221, 121.47, 30)));
+        count(data, 1);
+        expect(SUCCESS, live.checkIn(site, student, code, new Geofence.Fix(31.221, 121.47, 5)));
+        count(data, 2);
+        System.out.println("PASS: organizer-defined 135 m fence, approval, registration, boundary retry and check-in.");
     }
 }

@@ -7,30 +7,21 @@ import java.util.List;
 import java.util.Locale;
 
 import static java.lang.Math.*;
-import static edu.campus.activity.GeofenceExperiment.Decision.*;
+import edu.campus.activity.Geofence.Decision;
+import static edu.campus.activity.Geofence.Decision.*;
 
 public final class GeofenceExperiment {
-    enum Decision { ALLOW, OUTSIDE, RETRY, NO_FIX }
     private record Sample(String name, double lat, double lon, double accuracy, int meters, Decision expected) {}
-    private static final double RADIUS = 100;
+    private static final Geofence FENCE = new Geofence(0, 0, 100);
     private static final double EPSILON = 0.001; // Allow for rounding of the synthetic coordinates.
 
-    private static double distance(double lat1, double lon1, double lat2, double lon2) {
-        double a = pow(sin(toRadians(lat2 - lat1) / 2), 2)
-                + cos(toRadians(lat1)) * cos(toRadians(lat2)) * pow(sin(toRadians(lon2 - lon1) / 2), 2);
-        return 2 * 6_371_000 * asin(min(1, sqrt(a)));
-    }
-
-    private static Decision decide(double d, double error, boolean useAccuracy) {
+    private static Decision distanceOnly(double d, double error) {
         if (!Double.isFinite(d) || !Double.isFinite(error) || error <= 0) return NO_FIX;
-        if (!useAccuracy) return d <= RADIUS + EPSILON ? ALLOW : OUTSIDE;
-        if (d + error < RADIUS - EPSILON) return ALLOW;
-        if (d - error > RADIUS + EPSILON) return OUTSIDE;
-        return RETRY;
+        return d <= FENCE.radius() + EPSILON ? ALLOW : OUTSIDE;
     }
 
     public static void main(String[] args) throws Exception {
-        // Synthetic points relative to (0,0). Only the accuracy values come from the phone.
+        // Synthetic points relative to (0,0), with measured and synthetic accuracy values.
         List<Sample> samples = List.of(
                 new Sample("center", 0, 0, 16.8, 0, ALLOW),
                 new Sample("inside", 0.0005395930, 0, 20.3, 60, ALLOW),
@@ -48,12 +39,18 @@ public final class GeofenceExperiment {
         try (var out = new PrintWriter(Files.newBufferedWriter(Path.of(args[0], "geofence.csv")))) {
             out.println("sample,lat,lon,distance_m,accuracy_m,expected,distance_only,with_accuracy");
             for (Sample s : samples) {
-                double d = distance(0, 0, s.lat, s.lon);
+                double d = FENCE.distance(s.lat, s.lon);
                 if (s.meters >= 0 && (!Double.isFinite(d) || abs(d - s.meters) > EPSILON)) {
                     throw new AssertionError("Distance error: " + s.name);
                 }
-                Decision simple = decide(d, s.accuracy, false);
-                Decision precise = decide(d, s.accuracy, true);
+                Decision simple = distanceOnly(d, s.accuracy);
+                Geofence.Fix fix;
+                try {
+                    fix = new Geofence.Fix(s.lat, s.lon, s.accuracy);
+                } catch (IllegalArgumentException invalid) {
+                    fix = null;
+                }
+                Decision precise = FENCE.decide(fix);
                 if (simple != s.expected) mismatches++;
                 if (precise != s.expected) errors++;
                 out.printf(Locale.ROOT, "%s,%.10f,%.10f,%.3f,%.1f,%s,%s,%s%n",

@@ -166,7 +166,8 @@ public final class ActivityServlet extends HttpServlet {
                 if (!opening && (code == null || !code.matches("[0-9]{6}"))) {
                     throw new Problem(400, "请输入六位数字签到码。", back);
                 }
-                CheckInResult result = opening ? store.openCheckIn(activity, actor) : store.checkIn(activity, actor, code);
+                CheckInResult result = opening ? store.openCheckIn(activity, actor)
+                        : store.checkIn(activity, actor, code, locationFix(request));
                 switch (result) {
                     case SUCCESS -> redirect(request, response, back, opening ? "签到码已生成。" : "签到成功。");
                     case MISSING -> throw new Problem(404, "找不到可签到的活动。", opening ? "/organizer" : "/");
@@ -175,6 +176,9 @@ public final class ActivityServlet extends HttpServlet {
                     case DUPLICATE -> throw new Problem(409, "你已签到，请勿重复提交。", back);
                     case EXPIRED -> throw new Problem(409, "签到码尚未生成或已过期，请联系组织者。", back);
                     case WRONG_CODE -> throw new Problem(409, "签到码不正确，请确认最新签到码。", back);
+                    case LOCATION_REQUIRED -> throw new Problem(400, "该活动需要定位，请允许浏览器获取位置后重试。", back);
+                    case OUTSIDE_FENCE -> throw new Problem(403, "当前位置在签到范围外，请到达活动现场后重试。", back);
+                    case RETRY_LOCATION -> throw new Problem(409, "定位范围与围栏边界重叠，请移至场地内重新定位。", back);
                 }
             }
             default -> throw new Problem(404, "找不到此操作。", "/");
@@ -200,9 +204,41 @@ public final class ActivityServlet extends HttpServlet {
                 throw new Problem(400, "请检查报名和举办时段。报名须在活动开始前截止，且截止时间尚未到达。", path);
             }
             return new Draft(title, category, location, description, registrationStart, registrationEnd,
-                    eventStart, eventEnd, (int) capacity);
+                    eventStart, eventEnd, (int) capacity, activityFence(request));
         } catch (DateTimeParseException invalid) {
             throw new Problem(400, "请输入有效的日期和时间。", path);
+        }
+    }
+
+    private static String optionalNumber(HttpServletRequest request, String name, String back) throws Problem {
+        String[] values = request.getParameterValues(name);
+        if (values == null) return "";
+        if (values.length != 1 || values[0].length() > 32) throw new Problem(400, "定位参数格式错误。", back);
+        return values[0].trim();
+    }
+
+    private static Geofence activityFence(HttpServletRequest request) throws Problem {
+        String lat = optionalNumber(request, "centerLat", "/organizer");
+        String lon = optionalNumber(request, "centerLon", "/organizer");
+        String radius = optionalNumber(request, "radius", "/organizer");
+        if (lat.isEmpty() && lon.isEmpty() && radius.isEmpty()) return null;
+        try {
+            return new Geofence(Double.parseDouble(lat), Double.parseDouble(lon), Integer.parseInt(radius));
+        } catch (IllegalArgumentException invalid) {
+            throw new Problem(400, "请完整填写围栏中心和半径。纬度须在 ±90° 内，经度在 ±180° 内，半径为 1 至 "
+                    + Geofence.MAX_RADIUS + " 米的整数。", "/organizer");
+        }
+    }
+
+    private static Geofence.Fix locationFix(HttpServletRequest request) throws Problem {
+        String lat = optionalNumber(request, "latitude", "/registrations");
+        String lon = optionalNumber(request, "longitude", "/registrations");
+        String accuracy = optionalNumber(request, "accuracy", "/registrations");
+        if (lat.isEmpty() && lon.isEmpty() && accuracy.isEmpty()) return null;
+        try {
+            return new Geofence.Fix(Double.parseDouble(lat), Double.parseDouble(lon), Double.parseDouble(accuracy));
+        } catch (IllegalArgumentException invalid) {
+            throw new Problem(400, "定位数据无效，请重新定位。", "/registrations");
         }
     }
 

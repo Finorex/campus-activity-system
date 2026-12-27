@@ -134,6 +134,13 @@ button, .button {
 
 .secondary { background: white; color: #186045; }
 
+.fence { min-inline-size: 0; margin: 0; border: 1px solid #b4cfc0; padding: 1rem; border-radius: .5rem; }
+.fence legend { color: #165640; font-weight: 700; }
+.fence p, .geo-checkin p { margin: 0; font-size: .95rem; color: #386051; }
+.geo-status:not(:empty) { padding: .65rem; background: #f3f6f4; border-radius: .3rem; }
+.geo-status:empty { display: none; }
+button:disabled { opacity: .65; cursor: wait; }
+
 .checkin-code {
     display: block;
     font-size: clamp(2rem, 8vw, 4rem);

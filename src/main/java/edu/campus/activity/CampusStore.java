@@ -44,8 +44,11 @@ final class CampusStore {
     record User(long id, String name, Role role) implements java.io.Serializable {}
     record Draft(String title, String category, String location, String description,
                  LocalDateTime registrationStart, LocalDateTime registrationEnd,
-                 LocalDateTime eventStart, LocalDateTime eventEnd, int capacity) {}
-    enum CheckInResult { SUCCESS, MISSING, OUTSIDE_EVENT, NOT_REGISTERED, DUPLICATE, EXPIRED, WRONG_CODE }
+                 LocalDateTime eventStart, LocalDateTime eventEnd, int capacity, Geofence fence) {}
+    enum CheckInResult {
+        SUCCESS, MISSING, OUTSIDE_EVENT, NOT_REGISTERED, DUPLICATE, EXPIRED, WRONG_CODE,
+        LOCATION_REQUIRED, OUTSIDE_FENCE, RETRY_LOCATION
+    }
 
     record Activity(long id, Draft details, Status status, int registered, Enrollment enrollment,
                     LocalDateTime checkedInAt) {}
@@ -59,8 +62,9 @@ final class CampusStore {
     private static final String LIST = """
             SELECT a.*, (SELECT COUNT(*) FROM registrations r
               WHERE r.activity_id = a.id AND r.status = 'REGISTERED') AS registered,
-              mine.status AS enrollment, att.checked_in_at
+              mine.status AS enrollment, att.checked_in_at, f.center_lat, f.center_lon, f.radius_m
             FROM activities a
+            LEFT JOIN activity_fences f ON f.activity_id = a.id
             LEFT JOIN registrations mine ON mine.activity_id = a.id AND mine.student_id = ?
             LEFT JOIN attendance att ON att.activity_id = a.id AND att.student_id = mine.student_id
             """;
@@ -99,14 +103,14 @@ final class CampusStore {
                 LocalDateTime now = now().withSecond(0).withNano(0);
                 Draft example = new Draft("校园摄影交流会", "文体活动", "学生活动中心 201",
                         "交流校园摄影作品并分享拍摄经验。", now.minusDays(1), now.plusDays(6),
-                        now.plusDays(7), now.plusDays(7).plusHours(2), 20);
+                        now.plusDays(7), now.plusDays(7).plusHours(2), 20, null);
                 review(connection, insertActivity(connection, organizer, example), reviewer, Status.APPROVED);
             }
             if (newSecondOrganizer) {
                 LocalDateTime now = now().withSecond(0).withNano(0);
                 Draft onsite = new Draft("现场签到体验课", "讲座", "图书馆报告厅",
                         "请在现场向组织者获取六位签到码。", now.minusDays(2), now.minusHours(1),
-                        now.minusMinutes(10), now.plusHours(3), 20);
+                        now.minusMinutes(10), now.plusHours(3), 20, null);
                 long id = insertActivity(connection, userId(connection, "demo-organizer"), onsite);
                 review(connection, id, userId(connection, "demo-admin"), Status.APPROVED);
                 try (PreparedStatement insert = connection.prepareStatement("""
@@ -192,9 +196,7 @@ final class CampusStore {
     }
 
     void submit(long organizer, Draft draft) throws SQLException {
-        try (Connection connection = source.getConnection()) {
-            insertActivity(connection, organizer, draft);
-        }
+        transact(connection -> insertActivity(connection, organizer, draft));
     }
 
     boolean review(long activity, long reviewer, Status decision) throws SQLException {
@@ -302,7 +304,22 @@ final class CampusStore {
         });
     }
 
-    CheckInResult checkIn(long activity, long student, String code) throws SQLException {
+    private static Geofence readFence(ResultSet rows) throws SQLException {
+        Integer radius = rows.getObject("radius_m", Integer.class);
+        return radius == null ? null : new Geofence(rows.getDouble("center_lat"), rows.getDouble("center_lon"), radius);
+    }
+
+    private static Geofence fence(Connection connection, long activity) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT center_lat, center_lon, radius_m FROM activity_fences WHERE activity_id = ?")) {
+            query.setLong(1, activity);
+            try (ResultSet rows = query.executeQuery()) {
+                return rows.next() ? readFence(rows) : null;
+            }
+        }
+    }
+
+    CheckInResult checkIn(long activity, long student, String code, Geofence.Fix fix) throws SQLException {
         return transact(connection -> {
             Event event = lockEvent(connection, activity);
             if (event == null) return CheckInResult.MISSING;
@@ -312,6 +329,15 @@ final class CampusStore {
             Window current = window(connection, activity);
             if (current == null || !now.isBefore(current.expiresAt())) return CheckInResult.EXPIRED;
             if (!current.code().equals(code)) return CheckInResult.WRONG_CODE;
+            Geofence fence = fence(connection, activity);
+            if (fence != null) {
+                switch (fence.decide(fix)) {
+                    case NO_FIX -> { return CheckInResult.LOCATION_REQUIRED; }
+                    case RETRY -> { return CheckInResult.RETRY_LOCATION; }
+                    case OUTSIDE -> { return CheckInResult.OUTSIDE_FENCE; }
+                    case ALLOW -> { } // Only the attendance time is persisted.
+                }
+            }
             try (PreparedStatement save = connection.prepareStatement("""
                     INSERT INTO attendance (activity_id, student_id, checked_in_at)
                     SELECT ?, ?, ? WHERE NOT EXISTS
@@ -364,7 +390,7 @@ final class CampusStore {
                             rows.getObject("registration_start", LocalDateTime.class),
                             rows.getObject("registration_end", LocalDateTime.class),
                             rows.getObject("event_start", LocalDateTime.class), rows.getObject("event_end", LocalDateTime.class),
-                            rows.getInt("capacity"));
+                            rows.getInt("capacity"), readFence(rows));
                     String state = rows.getString("enrollment");
                     result.add(new Activity(rows.getLong("id"), draft, Status.valueOf(rows.getString("status")),
                             rows.getInt("registered"), state == null ? null : Enrollment.valueOf(state),
@@ -406,7 +432,21 @@ final class CampusStore {
             insert.executeUpdate();
             try (ResultSet keys = insert.getGeneratedKeys()) {
                 if (!keys.next()) throw new SQLException("Missing activity identifier");
-                return keys.getLong(1);
+                long id = keys.getLong(1);
+                Geofence fence = draft.fence();
+                if (fence != null) {
+                    try (PreparedStatement save = connection.prepareStatement("""
+                            INSERT INTO activity_fences (activity_id, center_lat, center_lon, radius_m)
+                            VALUES (?, ?, ?, ?)
+                            """)) {
+                        save.setLong(1, id);
+                        save.setDouble(2, fence.latitude());
+                        save.setDouble(3, fence.longitude());
+                        save.setInt(4, fence.radius());
+                        save.executeUpdate();
+                    }
+                }
+                return id;
             }
         }
     }

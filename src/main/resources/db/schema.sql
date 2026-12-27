@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS registrations (
 CREATE INDEX IF NOT EXISTS idx_registrations_student ON registrations(student_id);
 CREATE INDEX IF NOT EXISTS idx_activities_status_start ON activities(status, event_start);
 
+CREATE TABLE IF NOT EXISTS activity_fences (
+    activity_id BIGINT PRIMARY KEY REFERENCES activities(id),
+    center_lat DOUBLE PRECISION NOT NULL CHECK (center_lat BETWEEN -90 AND 90),
+    center_lon DOUBLE PRECISION NOT NULL CHECK (center_lon BETWEEN -180 AND 180),
+    radius_m INT NOT NULL CHECK (radius_m BETWEEN 1 AND 2000)
+);
+
 CREATE TABLE IF NOT EXISTS checkin_windows (
     activity_id BIGINT PRIMARY KEY REFERENCES activities(id),
     checkin_code CHAR(6) NOT NULL,

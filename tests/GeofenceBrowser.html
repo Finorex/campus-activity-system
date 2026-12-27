@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>电子围栏浏览器测试</title>
+<form id="owner">
+    <input name="centerLat"><input name="centerLon"><input name="radius">
+    <button type="button" data-center>获取中心</button><button type="button" data-clear>清除</button>
+    <div class="geo-status"></div>
+</form>
+<form class="geo-checkin" method="post" action="about:blank" target="sink">
+    <div class="geo-status"></div><button>定位并签到</button>
+</form>
+<iframe name="sink" hidden></iframe>
+<output id="result">RUNNING</output>
+<script>
+    // This standalone fixture never calls the system location provider or a live endpoint.
+    let pending, calls = 0;
+    const coords = { latitude: 31.22, longitude: 121.47, accuracy: 16.8 };
+    Object.defineProperty(navigator, 'geolocation', {
+        value: { getCurrentPosition(ok, fail) { calls++; pending = { ok, fail }; } }
+    });
+</script>
+<script src="../src/main/webapp/assets/geofence.js"></script>
+<script>
+    const result = document.getElementById('result');
+    function check(condition, step) {
+        if (!condition) {
+            result.textContent = 'FAIL: ' + step;
+            throw new Error(step);
+        }
+    }
+    const owner = document.getElementById('owner');
+    const student = document.querySelector('.geo-checkin');
+    let sent = 0;
+    student.addEventListener('formdata', event => {
+        sent++;
+        queueMicrotask(() => {
+            for (const key of Object.keys(coords)) {
+                check(event.formData.get(key) === String(coords[key]), 'missing ' + key);
+            }
+            check(sent === 1, 'duplicate post');
+            result.textContent = 'PASS: real form data, center selection, permission denial, timeout, retry and one submission';
+        });
+    });
+    check(window.isSecureContext && !calls, 'secure context and explicit consent');
+    owner.querySelector('[data-center]').click();
+    pending.ok({ coords });
+    check(Number(owner.elements.centerLat.value) === coords.latitude &&
+        Number(owner.elements.centerLon.value) === coords.longitude && owner.elements.radius.value === '100', 'center');
+    owner.querySelector('[data-clear]').click();
+    check(!owner.elements.centerLat.value && !owner.elements.centerLon.value && !owner.elements.radius.value, 'clear');
+    for (const [code, hint] of [[1, '拒绝'], [2, '无法获取'], [3, '超时']]) {
+        student.requestSubmit();
+        pending.fail({ code });
+        check(!sent && student.textContent.includes(hint) && !student.querySelector('button').disabled, hint);
+    }
+    student.requestSubmit();
+    student.requestSubmit();
+    check(calls === 5, 'double click must not start another fix');
+    pending.ok({ coords });
+</script>
+</html>
