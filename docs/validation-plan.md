@@ -1,6 +1,6 @@
 # 实验与验收计划
 
-以下为验收设计。实测数据、复现命令和当前覆盖范围见[实验基线报告](experiments/baseline.md)及[真机记录](experiments/phone.md)。实验使用独立测试环境和合成用户数据。
+以下为验收设计。最初的对照数据见[实验基线报告](experiments/baseline.md)及[手机定位读数](experiments/phone.md)。集成结果、复现命令和待验证项见 [v0.4.0 验收记录](v0.4.0-verification.md)。自动化实验使用独立测试环境和合成用户数据。
 
 ## 电子围栏签到
 

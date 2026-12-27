@@ -63,15 +63,29 @@ final class Pages {
                         <label>活动开始 <input type="datetime-local" name="eventStart" required></label>
                         <label>活动结束 <input type="datetime-local" name="eventEnd" required></label>
                     </div>
+                    <fieldset class="fence stack">
+                        <legend>电子围栏签到（可选）</legend>
+                        <p>三项都留空时只验证签到码。启用后，学生还需授权定位。请使用活动现场的浏览器坐标，建议半径 100 米。</p>
+                        <div class="actions">
+                            <button type="button" class="secondary" data-center>用当前位置填入中心</button>
+                            <button type="button" class="secondary" data-clear>清除围栏</button>
+                        </div>
+                        <div class="form-grid">
+                            <label>中心纬度<input name="centerLat" type="number" min="-90" max="90" step="any"></label>
+                            <label>中心经度<input name="centerLon" type="number" min="-180" max="180" step="any"></label>
+                            <label>半径（米）<input name="radius" type="number" min="1" max="%d" step="1" placeholder="100"></label>
+                        </div>
+                        <div role="status" class="geo-status"></div>
+                    </fieldset>
                     <label>活动介绍 <textarea name="description" rows="4" maxlength="1500" required></textarea></label>
                     <div><button type="submit">提交审核</button></div>
                     </form>
                 </section>
-                """.formatted(categories);
+                """.formatted(categories, Geofence.MAX_RADIUS);
         StringBuilder cards = new StringBuilder();
         for (Activity activity : activities) {
             cards.append(card(activity, activity.status().label,
-                    link("/roster?activityId=" + activity.id(), "签到与报名名单")));
+                    link("/roster?activityId=" + activity.id(), "签到与报名名单"), true));
         }
         return page("活动组织工作台", submission + "<h2>我提交的活动</h2>" + grid(cards, "暂无提交的活动。"));
     }
@@ -82,7 +96,7 @@ final class Pages {
             String actions = form("/review", "actions") + activityField(activity.id())
                     + "<button name='decision' value='approve'>通过并发布</button>"
                     + "<button class='secondary' name='decision' value='reject'>驳回</button></form>";
-            cards.append(card(activity, activity.status().label, actions));
+            cards.append(card(activity, activity.status().label, actions, true));
         }
         return page("活动审核工作台", grid(cards, "暂无待审核的活动。"));
     }
@@ -144,11 +158,17 @@ final class Pages {
             if (activity.checkedInAt() != null) return "<p class='notice'>已签到 · " + PRECISE.format(activity.checkedInAt()) + "</p>";
             if (!now.isBefore(activity.details().eventEnd())) return "<p>活动已结束 · 未签到</p>";
             if (!now.isBefore(activity.details().eventStart())) {
-                return form("/check-in", "stack") + activityField(activity.id()) + """
+                boolean fenced = activity.details().fence() != null;
+                String action = fenced ? """
+                        <p>点击后获取一次位置，将坐标与精度提交给活动系统，仅用于本次判定，不保存个人坐标。</p>
+                        <div class="geo-status" role="status"></div>
+                        <noscript>需要启用 JavaScript 才能定位签到。</noscript>
+                        <button>定位并签到</button>
+                        """ : "<button>确认签到</button>";
+                return form("/check-in", fenced ? "stack geo-checkin" : "stack") + activityField(activity.id()) + """
                         <label>现场签到码<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
                             autocomplete="off" placeholder="请输入六位数字" required></label>
-                        <button>确认签到</button></form>
-                        """;
+                        """ + action + "</form>";
             }
             return after ? "<p>已报名 · 报名已截止</p>" : form("/cancel", "")
                     + activityField(activity.id()) + "<button class='secondary'>取消报名</button></form>";
@@ -162,7 +182,16 @@ final class Pages {
     }
 
     private String card(Activity activity, String status, String actions) {
+        return card(activity, status, actions, false);
+    }
+
+    private String card(Activity activity, String status, String actions, boolean showCenter) {
         Draft draft = activity.details();
+        Geofence fence = draft.fence();
+        String rule = fence == null ? "现场签到码" : "签到码 + 定位 · 半径 " + fence.radius() + " 米";
+        if (fence != null && showCenter) {
+            rule += "（中心 " + fence.latitude() + ", " + fence.longitude() + "）";
+        }
         String state = status.isEmpty() ? "" : " <span class='status'>" + escape(status) + "</span>";
         return """
                 <article class="card" data-activity-id="%d">
@@ -174,13 +203,14 @@ final class Pages {
                         <dt>举办</dt><dd>%s 至 %s</dd>
                         <dt>报名</dt><dd>%s 至 %s</dd>
                         <dt>名额</dt><dd>%d / %d</dd>
+                        <dt>签到</dt><dd>%s</dd>
                     </dl>
                     %s
                 </article>
                 """.formatted(activity.id(), escape(draft.category()), state, escape(draft.title()),
                 escape(draft.description()), escape(draft.location()), time(draft.eventStart()),
                 time(draft.eventEnd()), time(draft.registrationStart()), time(draft.registrationEnd()),
-                activity.registered(), draft.capacity(), actions);
+                activity.registered(), draft.capacity(), escape(rule), actions);
     }
 
     private String page(String title, String content) {
@@ -205,13 +235,14 @@ final class Pages {
                     <meta name="viewport" content="width=device-width, initial-scale=1">
                     <title>%s · 校园活动</title>
                     <link rel="stylesheet" href="%s/assets/site.css">
+                    <script defer src="%s/assets/geofence.js"></script>
                 </head>
                 <body>
                     <nav aria-label="主导航"><div><a class="brand" href="%s/">校园活动</a>
                     <div class="nav-actions">%s%s</div></div></nav>
                     <main class="workspace"><h1>%s</h1>%s%s</main>
                 </body></html>
-                """.formatted(escape(title), context, context, link("/", "活动列表"), account,
+                """.formatted(escape(title), context, context, context, link("/", "活动列表"), account,
                 escape(title), notification, content);
     }
 

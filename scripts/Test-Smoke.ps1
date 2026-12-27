@@ -21,6 +21,9 @@ if (!$homePage.Content.Contains('href="location.html"') -or !$locationPage.Conte
     throw 'The location probe or its script did not load.'
 }
 
+$fenceScript = Invoke-WebRequest -Uri "$base/assets/geofence.js" -TimeoutSec 10
+if ($fenceScript.Headers['Content-Type'] -notmatch 'javascript') { throw 'Missing geofence script.' }
+
 $health = Invoke-WebRequest -Uri "$base/health" -TimeoutSec 10
 if ($health.StatusCode -ne 200 -or $health.Headers['Content-Type'] -notmatch 'application/json' -or
     (ConvertFrom-Json -InputObject $health.Content).status -ne 'ok') {
