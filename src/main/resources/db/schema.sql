@@ -55,3 +55,32 @@ CREATE TABLE IF NOT EXISTS attendance (
     PRIMARY KEY (activity_id, student_id),
     FOREIGN KEY (activity_id, student_id) REFERENCES registrations(activity_id, student_id)
 );
+
+ALTER TABLE campus_users ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT TRUE NOT NULL;
+ALTER TABLE campus_users ADD COLUMN IF NOT EXISTS session_version BIGINT DEFAULT 0 NOT NULL;
+
+CREATE TABLE IF NOT EXISTS categories (
+    name VARCHAR(20) PRIMARY KEY,
+    enabled BOOLEAN DEFAULT TRUE NOT NULL
+);
+INSERT INTO categories (name)
+SELECT name FROM (VALUES ('讲座'), ('竞赛'), ('文体活动'), ('志愿服务'), ('其他')) AS defaults(name)
+WHERE NOT EXISTS (SELECT 1 FROM categories c WHERE c.name = defaults.name);
+
+CREATE TABLE IF NOT EXISTS waitlist (
+    ticket BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    activity_id BIGINT NOT NULL REFERENCES activities(id),
+    student_id BIGINT NOT NULL REFERENCES campus_users(id),
+    state VARCHAR(16) NOT NULL CHECK (state IN ('WAITING', 'PROMOTED', 'CONFLICT', 'DISABLED')),
+    UNIQUE (activity_id, student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_queue_order ON waitlist(activity_id, state, ticket);
+
+CREATE TABLE IF NOT EXISTS feedback (
+    activity_id BIGINT NOT NULL,
+    student_id BIGINT NOT NULL,
+    stars INT NOT NULL CHECK (stars BETWEEN 1 AND 5),
+    comment_text VARCHAR(500) NOT NULL,
+    PRIMARY KEY (activity_id, student_id),
+    FOREIGN KEY (activity_id, student_id) REFERENCES attendance(activity_id, student_id)
+);

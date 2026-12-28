@@ -113,7 +113,8 @@ function Test-FenceRules {
 }
 
 Write-Host "Output: $out"
-$javaSources = @((Join-Path $source 'CampusStore.java'), (Join-Path $source 'Passwords.java'), (Join-Path $source 'Geofence.java'),
+$javaSources = @((Join-Path $source 'CampusStore.java'), (Join-Path $source 'EnrollmentService.java'),
+    (Join-Path $source 'Passwords.java'), (Join-Path $source 'Geofence.java'),
     (Join-Path $project 'tests/GeofenceExperiment.java'), (Join-Path $project 'tests/BaselineData.java'),
     (Join-Path $project 'tests/RegistrationLoad.java'))
 & javac --release 17 -encoding UTF-8 -cp $classpath -d $classes @javaSources

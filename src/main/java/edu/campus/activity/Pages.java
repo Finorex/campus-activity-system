@@ -22,13 +22,25 @@ final class Pages {
         this.message = message;
     }
 
-    String catalog(List<Activity> activities, LocalDateTime now) {
+    String catalog(List<Activity> activities, LocalDateTime now, List<Category> categories,
+                   String search, String category) {
+        StringBuilder options = new StringBuilder();
+        for (Category item : categories) {
+            options.append(item.name().equals(category) ? "<option selected>" : "<option>")
+                    .append(escape(item.name())).append("</option>");
+        }
+        String filters = """
+                <form class="filters" method="get" action="%s/app/">
+                    <label>活动名称<input name="q" type="search" maxlength="100" placeholder="输入关键词" value="%s"></label>
+                    <label>分类<select name="category"><option value="">全部分类</option>%s</select></label>
+                    <button>搜索</button><a href="%s/app/">重置</a>
+                </form>
+                """.formatted(context, escape(search), options, context);
         StringBuilder cards = new StringBuilder();
         for (Activity activity : activities) {
             cards.append(card(activity, "", studentActions(activity, now)));
         }
-        return page("校园活动", "<p>查看已审核发布的讲座、竞赛和文体活动。</p>"
-                + grid(cards, "暂无已发布的活动。"));
+        return page("校园活动", filters + grid(cards, "没有符合条件的活动，请调整筛选条件。"));
     }
 
     String login() {
@@ -41,10 +53,10 @@ final class Pages {
                 """);
     }
 
-    String organizer(List<Activity> activities) {
+    String organizer(List<Activity> activities, List<Category> available) {
         StringBuilder categories = new StringBuilder();
-        for (String category : ActivityServlet.CATEGORIES) {
-            categories.append("<option>").append(escape(category)).append("</option>");
+        for (Category category : available) {
+            if (category.enabled()) categories.append("<option>").append(escape(category.name())).append("</option>");
         }
         String submission = """
                 <section aria-labelledby="create-title">
@@ -98,15 +110,78 @@ final class Pages {
                     + "<button class='secondary' name='decision' value='reject'>驳回</button></form>";
             cards.append(card(activity, activity.status().label, actions, true));
         }
-        return page("活动审核工作台", grid(cards, "暂无待审核的活动。"));
+        return page("活动审核工作台", adminLinks() + grid(cards, "暂无待审核的活动。"));
+    }
+
+    private String adminLinks() {
+        return "<p class='actions'>" + link("/admin", "待审核") + link("/activities", "全部活动")
+                + link("/management", "账号与分类") + "</p>";
+    }
+
+    String activities(List<Activity> activities, LocalDateTime now) {
+        StringBuilder cards = new StringBuilder();
+        for (Activity activity : activities) {
+            Draft d = activity.details();
+            String edit = "";
+            if (now.isBefore(d.eventStart()) && activity.status() != Status.REJECTED) {
+                edit = "<details><summary>修改活动信息</summary>" + form("/edit", "stack")
+                        + activityField(activity.id()) + """
+                        <label>活动名称<input name="title" required maxlength="100" value="%s"></label>
+                        <label>活动介绍<textarea name="description" required maxlength="1500" rows="4">%s</textarea></label>
+                        <button>保存修改</button></form></details>
+                        """.formatted(escape(d.title()), escape(d.description()));
+            }
+            cards.append(card(activity, activity.status().label, edit, true));
+        }
+        return page("全部活动", adminLinks() + grid(cards, "暂无活动。"));
+    }
+
+    String management(List<Account> accounts, List<Category> categories) {
+        StringBuilder body = new StringBuilder(adminLinks()).append("<h2>活动分类</h2>")
+                .append(form("/category", "actions"))
+                .append("<label>新分类<input name='category' required maxlength='20'></label>")
+                .append("<button name='operation' value='add'>添加分类</button></form>")
+                .append("<p>停用后不能再用此分类提交新活动，既有活动仍可检索。</p><div class='actions'>");
+        for (Category category : categories) {
+            body.append(form("/category", "setting")).append("<input type='hidden' name='category' value='")
+                    .append(escape(category.name())).append("'>").append(escape(category.name()))
+                    .append(toggle(category.enabled())).append("</form>");
+        }
+        body.append("</div><h2>账号管理</h2><p>停用后原会话失效，已报名记录保留。管理员账号受保护。</p>")
+                .append("<div class='scroll'><table><thead><tr><th>姓名</th><th>账号</th><th>角色</th>")
+                .append("<th>状态</th><th>操作</th></tr></thead><tbody>");
+        for (Account account : accounts) {
+            body.append("<tr><td>").append(escape(account.name())).append("</td><td>")
+                    .append(escape(account.username())).append("</td><td>").append(account.role().label)
+                    .append("</td><td>").append(account.enabled() ? "正常" : "已停用").append("</td><td>");
+            if (account.role() != Role.ADMIN) {
+                body.append(form("/account", "inline")).append("<input type='hidden' name='userId' value='")
+                        .append(account.id()).append("'>").append(toggle(account.enabled())).append("</form>");
+            }
+            body.append("</td></tr>");
+        }
+        return page("账号与分类", body.append("</tbody></table></div>").toString());
+    }
+
+    private static String toggle(boolean enabled) {
+        return enabled ? "<button class='secondary' name='operation' value='disable'>停用</button>"
+                : "<button name='operation' value='enable'>启用</button>";
     }
 
     String registrations(List<Activity> activities, LocalDateTime now) {
         StringBuilder cards = new StringBuilder();
+        StringBuilder history = new StringBuilder();
         for (Activity activity : activities) {
-            cards.append(card(activity, activity.enrollment().label, studentActions(activity, now)));
+            boolean ended = !now.isBefore(activity.details().eventEnd());
+            String status = activity.enrollment() == null ? "" : activity.enrollment().label;
+            if (activity.queue() == QueueState.WAITING)
+                status = now.isBefore(activity.details().registrationEnd()) ? "候补中" : "候补已截止";
+            if (activity.queue() == QueueState.PROMOTED) status = "已报名 · 候补成功";
+            if (activity.queue() == QueueState.CONFLICT || activity.queue() == QueueState.DISABLED) status = "未递补";
+            (ended ? history : cards).append(card(activity, status, studentActions(activity, now)));
         }
-        return page("我的报名", grid(cards, "暂无报名记录。") + "<p>" + link("/", "浏览校园活动") + "</p>");
+        return page("我的报名", "<h2>近期活动</h2>" + grid(cards, "暂无近期记录。")
+                + "<h2>历史活动</h2>" + grid(history, "暂无历史记录。") + "<p>" + link("/", "浏览校园活动") + "</p>");
     }
 
     String roster(Roster roster, LocalDateTime now) {
@@ -129,8 +204,23 @@ final class Pages {
                 <th scope="col">报名时间</th><th scope="col">签到时间</th></tr></thead><tbody>%s</tbody></table></div>
                 """.formatted(rows);
         return page("签到与报名名单", "<h2>" + escape(roster.title()) + "</h2>" + checkInPanel(roster, now)
-                + stats + link("/roster?activityId=" + roster.id(), "刷新到场统计") + content
+                + stats + "<p class='actions'>" + link("/roster?activityId=" + roster.id(), "刷新到场统计")
+                + link("/export?activityId=" + roster.id(), "导出 Excel 名单") + "</p>" + content
+                + feedbackSummary(roster.feedback())
                 + "<p>" + link("/organizer", "返回组织工作台") + "</p>");
+    }
+
+    private static String feedbackSummary(List<Feedback> entries) {
+        if (entries.isEmpty()) return "<h2>活动评价</h2><p>暂无评价。</p>";
+        double average = entries.stream().mapToInt(Feedback::stars).average().orElseThrow();
+        StringBuilder result = new StringBuilder("<h2>活动评价</h2><p>平均 ")
+                .append(String.format(Locale.ROOT, "%.1f", average)).append(" / 5 · ").append(entries.size())
+                .append(" 人评价</p>");
+        for (Feedback entry : entries) {
+            result.append("<p class='card'>").append(entry.stars()).append(" 星 · ")
+                    .append(escape(entry.comment())).append("</p>");
+        }
+        return result.toString();
     }
 
     private String checkInPanel(Roster roster, LocalDateTime now) {
@@ -155,7 +245,20 @@ final class Pages {
         boolean before = now.isBefore(activity.details().registrationStart());
         boolean after = !now.isBefore(activity.details().registrationEnd());
         if (registered) {
-            if (activity.checkedInAt() != null) return "<p class='notice'>已签到 · " + PRECISE.format(activity.checkedInAt()) + "</p>";
+            if (activity.checkedInAt() != null) {
+                String checked = "<p class='notice'>已签到 · " + PRECISE.format(activity.checkedInAt()) + "</p>";
+                if (now.isBefore(activity.details().eventEnd())) return checked + "<p>活动结束后可评价。</p>";
+                if (activity.stars() > 0) return checked + "<p>已评价 · " + activity.stars() + " 星</p>";
+                return checked + form("/rate", "stack") + activityField(activity.id()) + """
+                        <label>评分<select name="stars" required>
+                            <option value="">请选择</option><option value="5">★★★★★ · 5 星</option>
+                            <option value="4">★★★★ · 4 星</option><option value="3">★★★ · 3 星</option>
+                            <option value="2">★★ · 2 星</option><option value="1">★ · 1 星</option>
+                        </select></label>
+                        <label>活动评价<textarea name="comment" rows="3" maxlength="500" required></textarea></label>
+                        <small>仅可提交一次，组织者可查看评分和文字。</small><button>提交评价</button></form>
+                        """;
+            }
             if (!now.isBefore(activity.details().eventEnd())) return "<p>活动已结束 · 未签到</p>";
             if (!now.isBefore(activity.details().eventStart())) {
                 boolean fenced = activity.details().fence() != null;
@@ -173,12 +276,23 @@ final class Pages {
             return after ? "<p>已报名 · 报名已截止</p>" : form("/cancel", "")
                     + activityField(activity.id()) + "<button class='secondary'>取消报名</button></form>";
         }
+        if (activity.queue() == QueueState.WAITING) {
+            if (after) return "<p>报名已截止，未获得名额。</p>";
+            return "<p class='notice'>候补第 " + activity.position() + " 位 · 空位按顺序自动递补</p>"
+                    + form("/leave", "") + activityField(activity.id())
+                    + "<button class='secondary'>退出候补</button></form>";
+        }
+        String skipped = activity.queue() == QueueState.CONFLICT ? "<p>递补时与已报名活动时间冲突，已退出候补。</p>"
+                : activity.queue() == QueueState.DISABLED ? "<p>递补时账号已停用，已退出候补。</p>" : "";
         if (before) return "<p>报名尚未开始</p>";
-        if (after) return "<p>报名已截止</p>";
-        if (activity.registered() >= activity.details().capacity()) return "<p>报名名额已满</p>";
+        if (after) return skipped + "<p>报名已截止</p>";
         if (user == null) return link("/login", "登录后报名");
         if (user.role() != Role.STUDENT) return "";
-        return form("/register", "") + activityField(activity.id()) + "<button>报名</button></form>";
+        if (activity.registered() >= activity.details().capacity()) {
+            return skipped + "<p>报名名额已满。候补不占名额，递补时会再次检查时间冲突。</p>"
+                    + form("/join", "") + activityField(activity.id()) + "<button>加入候补</button></form>";
+        }
+        return skipped + form("/register", "") + activityField(activity.id()) + "<button>报名</button></form>";
     }
 
     private String card(Activity activity, String status, String actions) {

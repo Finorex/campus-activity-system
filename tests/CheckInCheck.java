@@ -25,9 +25,13 @@ public final class CheckInCheck {
         if (!expected.equals(actual)) throw new AssertionError("Expected " + expected + ", got " + actual);
     }
 
-    private static void count(Path data, int expected) throws Exception {
+    static java.sql.Connection connect(Path data) throws Exception {
         String url = "jdbc:h2:file:" + data.resolve("campus").toAbsolutePath().toString().replace('\\', '/');
-        try (var db = DriverManager.getConnection(url, "campus", "");
+        return DriverManager.getConnection(url, "campus", "");
+    }
+
+    private static void count(Path data, int expected) throws Exception {
+        try (var db = connect(data);
              var query = db.createStatement();
              var rows = query.executeQuery("SELECT COUNT(*) FROM attendance")) {
             rows.next();
@@ -93,14 +97,15 @@ public final class CheckInCheck {
         long site = setup.pending().stream().filter(a -> a.details().title().equals("围栏联调"))
                 .findFirst().orElseThrow().id();
         expect(true, setup.review(site, admin, Status.APPROVED));
-        expect(BookingResult.SUCCESS, setup.register(site, student));
+        expect(BookingResult.CONFLICT, setup.register(site, student));
+        expect(BookingResult.SUCCESS, setup.register(site, cancelled));
         expect(SUCCESS, live.openCheckIn(site, owner));
         String code = live.roster(owner, site).code();
-        expect(LOCATION_REQUIRED, live.checkIn(site, student, code, null));
-        expect(OUTSIDE_FENCE, live.checkIn(site, student, code, new Geofence.Fix(0, 0, 5)));
-        expect(RETRY_LOCATION, live.checkIn(site, student, code, new Geofence.Fix(31.221, 121.47, 30)));
+        expect(LOCATION_REQUIRED, live.checkIn(site, cancelled, code, null));
+        expect(OUTSIDE_FENCE, live.checkIn(site, cancelled, code, new Geofence.Fix(0, 0, 5)));
+        expect(RETRY_LOCATION, live.checkIn(site, cancelled, code, new Geofence.Fix(31.221, 121.47, 30)));
         count(data, 1);
-        expect(SUCCESS, live.checkIn(site, student, code, new Geofence.Fix(31.221, 121.47, 5)));
+        expect(SUCCESS, live.checkIn(site, cancelled, code, new Geofence.Fix(31.221, 121.47, 5)));
         count(data, 2);
         System.out.println("PASS: organizer-defined 135 m fence, approval, registration, boundary retry and check-in.");
     }

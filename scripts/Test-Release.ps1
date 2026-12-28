@@ -31,6 +31,15 @@ function Read-CheckInCode($Page) {
     $match.Groups[1].Value
 }
 
+$classes = Join-Path $data 'test-classes'
+$source = Join-Path $project 'src/main/java/edu/campus/activity'
+if (!$H2Jar) { $H2Jar = Join-Path $project 'target/dependencies/h2-2.4.240.jar' }
+$classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
+& javac --release 17 -encoding UTF-8 -cp $classpath -d $classes (Join-Path $source 'CampusStore.java') `
+    (Join-Path $source 'EnrollmentService.java') (Join-Path $source 'Passwords.java') (Join-Path $source 'Geofence.java') `
+    (Join-Path $project 'tests/CheckInCheck.java') (Join-Path $project 'tests/EnrollmentCheck.java')
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile the release tests.' }
+
 $server = $null
 try {
     $server = Start-TestServer
@@ -55,8 +64,8 @@ try {
         description = '三角色端到端检查'
         registrationStart = $now.AddHours(-1).ToString($dateFormat)
         registrationEnd = $now.AddHours(1).ToString($dateFormat)
-        eventStart = $now.AddHours(2).ToString($dateFormat)
-        eventEnd = $now.AddHours(3).ToString($dateFormat)
+        eventStart = $now.AddHours(4).ToString($dateFormat)
+        eventEnd = $now.AddHours(5).ToString($dateFormat)
         capacity = '1'
     }
     $organizerPage = Get-Page '/organizer' $organizer
@@ -138,6 +147,24 @@ try {
     Assert-Page (Send-Form '/register' $otherStudent (Get-Page '/' $otherStudent) @{ activityId = $activity }) 200 '报名成功'
     Write-Host 'PASS: CSRF requirement, registration, duplicate and capacity checks, roster restriction, cancellation and seat reuse.'
 
+    $catalog = Get-Page '/' $student
+    Assert-Page $catalog 200 '加入候补'
+    $seat = @{activityId=$activity}
+    Assert-Page (Send-Form '/join' $student $catalog $seat) 200 '候补第 1 位'
+    Assert-Page (Send-Form '/join' $student $catalog $seat) 409 '已在候补'
+    Assert-Page (Send-Form '/leave' $student $catalog $seat) 200 '已退出候补'
+    Assert-Page (Send-Form '/join' $student $catalog $seat) 200 '已加入候补'
+    Assert-Page (Send-Form '/cancel' $otherStudent (Get-Page '/' $otherStudent) $seat) 200 '报名已取消'
+    Assert-Page (Get-Page '/registrations' $student) 200 '候补成功'
+    Assert-Page (Send-Form '/register' $student $catalog @{activityId=$fenceId}) 409 '时间与已报名活动冲突'
+    Assert-Page (Send-Form '/cancel' $student $catalog $seat) 200 '报名已取消'
+    Assert-Page (Send-Form '/register' $otherStudent (Get-Page '/' $otherStudent) $seat) 200 '报名成功'
+    $filtered = Get-Page ('/?q=' + [uri]::EscapeDataString('单席位') + '&category=' + [uri]::EscapeDataString('讲座')) $student
+    Assert-Page $filtered 200 $draft.title
+    Assert-Hidden $filtered $fenced.title
+    Assert-Page (Get-Page ('/?category=' + [uri]::EscapeDataString('竞赛')) $student) 200 '没有符合条件'
+    Write-Host 'PASS: HTTP waitlist, promotion, conflict and combined catalog filters.'
+
     $otherOwner = Open-Account 'demo-organizer2' '活动组织工作台'
     $page = Get-Page '/registrations' $student
     Assert-Page $page 200 '确认签到'
@@ -172,8 +199,39 @@ try {
     Assert-Page (Get-Page $roster $organizer) 200 '已签到 1 / 1 · 未签到 0 · 到场率 100.0%'
     Write-Host 'PASS: old code rejected, unregistered denied, attendance 0/1 -> 1/1, duplicate rejected.'
 
+    $vote = @{activityId=$onsite;stars='4';comment='讲解清楚'}
+    Assert-Page (Send-Form '/rate' $student $page $vote) 409 '活动结束后才能评价'
+    Assert-Page (Get-Page "/export?activityId=$onsite" $otherOwner) 404 '未找到你管理的活动'
+    Assert-Page (Get-Page "/export?activityId=$onsite" $student) 403 '无权'
+    $settings = Get-Page '/management' $admin
+    $cat = @{category='社团体验';operation='add'}
+    Assert-Page (Send-Form '/category' $student $page $cat) 403 '无权'
+    Assert-Page (Send-Form '/category' $admin $settings $cat) 200 '社团体验'
+    Assert-Page (Send-Form '/category' $admin $settings $cat) 409 '名称已存在'
+    Assert-Page (Get-Page '/organizer' $organizer) 200 '<option>社团体验</option>'
+    $cat.operation = 'disable'
+    Assert-Page (Send-Form '/category' $admin $settings $cat) 200 '管理设置已更新'
+    $extra = $draft.Clone()
+    $extra.category = $cat.category
+    Assert-Page (Send-Form '/submit' $organizer $organizerPage $extra) 400 '有效的活动分类'
+    $edit = @{activityId=$futureId;title='维护后的活动';description='更新后的介绍'}
+    Assert-Page (Send-Form '/edit' $organizer $organizerPage $edit) 403 '无权'
+    Assert-Page (Send-Form '/edit' $admin $settings $edit) 200 '活动信息已更新'
+    Assert-Page (Get-Page '/' $student) 200 '维护后的活动'
+    $target = [regex]::Match($settings.Content, "演示学生二</td>[^<]*<td>[^<]+</td><td>学生</td><td>正常</td><td>.*?name='userId' value='(\d+)'")
+    if (!$target.Success) { throw 'Missing test account.' }
+    $account = @{userId=$target.Groups[1].Value;operation='disable'}
+    Assert-Page (Send-Form '/account' $admin $settings $account) 200 '管理设置已更新'
+    Assert-Page (Get-Page '/registrations' $otherStudent) 401 '账号状态已改变'
+    $account.operation = 'enable'
+    Assert-Page (Send-Form '/account' $admin $settings $account) 200 '管理设置已更新'
+    Assert-Page (Get-Page '/registrations' $otherStudent) 401 '请先登录'
+    Write-Host 'PASS: account revocation, category lifecycle, edits and unauthorized exports.'
+
     Stop-TestServer $server
     $server = $null
+    & java -cp $classpath edu.campus.activity.EnrollmentCheck $data past
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare an ended event for feedback.' }
     $server = Start-TestServer
     Wait-TestServer $server
     $otherStudent = Open-Account 'demo-student2' '演示学生二'
@@ -187,6 +245,34 @@ try {
     $organizer = Open-Account 'demo-organizer' '活动组织工作台'
     Assert-Page (Get-Page $roster $organizer) 200 '已签到 1 / 1'
     Write-Host 'PASS: activity, registration states, check-in and attendance persist across a server restart.'
+    $history = Get-Page '/registrations' $student
+    $past = Find-Activity $history '=圆桌 & 问答'
+    Assert-Page $history 200 '提交评价'
+    $vote = @{activityId=$past;stars='4';comment='<b>内容清楚</b>'}
+    Assert-Page (Send-Form '/rate' $otherStudent $afterRestart $vote) 403 '只有已签到'
+    Assert-Page (Send-Form '/rate' $student $history $vote) 200 '已评价 · 4 星'
+    Assert-Page (Send-Form '/rate' $student $history $vote) 409 '已评价此活动'
+    $report = Get-Page "/roster?activityId=$past" $organizer
+    Assert-Page $report 200 '平均 4.0 / 5'
+    Assert-Page $report 200 '&lt;b&gt;内容清楚&lt;/b&gt;'
+    $excel = Get-Page "/export?activityId=$past" $organizer
+    if ($excel.StatusCode -ne 200 -or $excel.Headers['Content-Disposition'] -notmatch 'xlsx') { throw 'Expected workbook.' }
+    $book = Join-Path $data 'roster.xlsx'
+    [IO.File]::WriteAllBytes($book, $excel.Content)
+    $zip = [IO.Compression.ZipFile]::OpenRead($book)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try { $xml = [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($entry.FullName -eq 'xl/worksheets/sheet1.xml') { $sheet = $xml }
+        }
+        $rows = $sheet.worksheet.sheetData.row
+        if ($rows.Count -ne 2 -or $rows[1].c[0].is.t.InnerText -ne '=圆桌 & 问答' -or
+                $rows[1].c[4].is.t.InnerText -eq '未签到' -or $sheet.GetElementsByTagName('f').Count) {
+            throw 'Invalid Excel attendance data or formula.'
+        }
+    } finally { $zip.Dispose() }
+    Write-Host 'PASS: HTTP feedback access, duplicate protection, escaping, average and Excel text cells.'
 } catch {
     if ($server) {
         Stop-TestServer $server
@@ -199,12 +285,7 @@ try {
     Stop-TestServer $server
 }
 
-$classes = Join-Path $data 'test-classes'
-$source = Join-Path $project 'src/main/java/edu/campus/activity'
-if (!$H2Jar) { $H2Jar = Join-Path $project 'target/dependencies/h2-2.4.240.jar' }
-$classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
-& javac --release 17 -encoding UTF-8 -cp $classpath -d $classes (Join-Path $source 'CampusStore.java') `
-    (Join-Path $source 'Passwords.java') (Join-Path $source 'Geofence.java') (Join-Path $project 'tests/CheckInCheck.java')
-if ($LASTEXITCODE -ne 0) { throw 'Could not compile the check-in test.' }
 & java -cp $classpath edu.campus.activity.CheckInCheck (Join-Path $data 'clock-db')
 if ($LASTEXITCODE -ne 0) { throw 'Check-in boundary or concurrency test failed.' }
+& java -cp $classpath edu.campus.activity.EnrollmentCheck (Join-Path $data 'enrollment-db')
+if ($LASTEXITCODE -ne 0) { throw 'Waitlist, scheduling or rating test failed.' }
