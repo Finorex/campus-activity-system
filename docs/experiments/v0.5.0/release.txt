@@ -1,0 +1,17 @@
+PASS: homepage, stylesheet, location probe, health JSON, and unknown path.
+PASS: fence settings, invalid inputs, review and student visibility.
+PASS: three role logins, access restrictions, draft validation, approval, rejection, registration window.
+PASS: CSRF requirement, registration, duplicate and capacity checks, roster restriction, cancellation and seat reuse.
+PASS: HTTP waitlist, promotion, conflict and combined catalog filters.
+PASS: owner isolation, event status/time, method, session, role, CSRF, unopened and malformed code.
+PASS: old code rejected, unregistered denied, attendance 0/1 -> 1/1, duplicate rejected.
+PASS: account revocation, category lifecycle, edits and unauthorized exports.
+PASS: activity, registration states, check-in and attendance persist across a server restart.
+PASS: HTTP feedback access, duplicate protection, escaping, average and Excel text cells.
+PASS: start boundary, cancellation and exact expiry, database rows = 0.
+PASS: end boundary, two concurrent submissions, one success, one duplicate, database rows = 1.
+PASS: organizer-defined 135 m fence, approval, registration, boundary retry and check-in.
+PASS: overlapping, contained, overnight, adjacent and cancelled events.
+PASS: queue order, rejoin, deadline, conflicting and disabled candidates skipped.
+PASS: cross-event race, concurrent cancellations and no jumping ahead of the queue.
+PASS: feedback eligibility, bounds, simultaneous submissions and average.
