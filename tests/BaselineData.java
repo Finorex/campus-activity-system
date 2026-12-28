@@ -38,13 +38,15 @@ public final class BaselineData {
         for (int id = 401; id <= 412; id++) activities.add(id);
         for (int id : activities) {
             boolean live = id >= 301;
+            // Reuse the same accounts without overlapping earlier rounds or live attendance fixtures.
+            LocalDateTime start = live ? now.minusMinutes(10) : now.plusHours(6 + id - 201);
             execute(db, """
                     INSERT INTO activities (id, organizer_id, title, category, location, description,
                         registration_start, registration_end, event_start, event_end, capacity, status)
                     SELECT ?, id, ?, '讲座', 'Test', 'Baseline', ?, ?, ?, ?, 20, 'APPROVED'
                     FROM campus_users WHERE username = 'demo-organizer'
                     """, id, "Activity " + id, now.minusDays(1), live ? now.minusHours(1) : now.plusHours(3),
-                    live ? now.minusMinutes(10) : now.plusHours(4), now.plusHours(5));
+                    start, live ? now.plusHours(5) : start.plusHours(1));
             if (!live) continue;
             if (id >= 401) execute(db, "INSERT INTO activity_fences VALUES (?, 0, 0, 100)", id);
             execute(db, "INSERT INTO registrations VALUES (?, 101, 'REGISTERED', ?)", id, now.minusHours(2));

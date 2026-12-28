@@ -1,5 +1,6 @@
 package edu.campus.activity;
 
+import org.h2.jdbcx.JdbcConnectionPool;
 import org.h2.jdbcx.JdbcDataSource;
 import org.h2.tools.RunScript;
 
@@ -20,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-final class CampusStore {
+final class CampusStore implements AutoCloseable {
     enum Role {
         STUDENT("学生"), ORGANIZER("活动组织者"), ADMIN("系统管理员");
         final String label;
@@ -39,9 +40,15 @@ final class CampusStore {
         Enrollment(String label) { this.label = label; }
     }
 
-    enum BookingResult { SUCCESS, MISSING, CLOSED, DUPLICATE, FULL, NOT_REGISTERED }
+    enum BookingResult { SUCCESS, MISSING, CLOSED, DUPLICATE, FULL, NOT_REGISTERED,
+                         DISABLED, CONFLICT, AVAILABLE, QUEUED, NOT_WAITING }
+    enum QueueState { WAITING, PROMOTED, CONFLICT, DISABLED }
+    enum FeedbackResult { SUCCESS, INVALID, MISSING, TOO_EARLY, ABSENT, DUPLICATE }
+    record Feedback(int stars, String comment) {}
+    record Category(String name, boolean enabled) {}
+    record Account(long id, String username, String name, Role role, boolean enabled) {}
 
-    record User(long id, String name, Role role) implements java.io.Serializable {}
+    record User(long id, String name, Role role, long version) implements java.io.Serializable {}
     record Draft(String title, String category, String location, String description,
                  LocalDateTime registrationStart, LocalDateTime registrationEnd,
                  LocalDateTime eventStart, LocalDateTime eventEnd, int capacity, Geofence fence) {}
@@ -51,10 +58,10 @@ final class CampusStore {
     }
 
     record Activity(long id, Draft details, Status status, int registered, Enrollment enrollment,
-                    LocalDateTime checkedInAt) {}
+                    LocalDateTime checkedInAt, QueueState queue, int position, int stars) {}
     record Attendee(String name, String username, LocalDateTime registeredAt, LocalDateTime checkedInAt) {}
     record Roster(long id, String title, Status status, LocalDateTime start, LocalDateTime end,
-                  String code, LocalDateTime expiresAt, List<Attendee> attendees) {}
+                  String code, LocalDateTime expiresAt, List<Attendee> attendees, List<Feedback> feedback) {}
 
     private static final SecureRandom RANDOM = new SecureRandom();
     static final int CODE_MINUTES = 5;
@@ -62,28 +69,41 @@ final class CampusStore {
     private static final String LIST = """
             SELECT a.*, (SELECT COUNT(*) FROM registrations r
               WHERE r.activity_id = a.id AND r.status = 'REGISTERED') AS registered,
-              mine.status AS enrollment, att.checked_in_at, f.center_lat, f.center_lon, f.radius_m
+              mine.status AS enrollment, att.checked_in_at, f.center_lat, f.center_lon, f.radius_m,
+              q.state AS queue_state, fb.stars,
+              CASE WHEN q.state='WAITING' THEN (SELECT COUNT(*) FROM waitlist w
+                  WHERE w.activity_id=a.id AND w.state='WAITING' AND w.ticket<=q.ticket) ELSE 0 END AS queue_pos
             FROM activities a
             LEFT JOIN activity_fences f ON f.activity_id = a.id
             LEFT JOIN registrations mine ON mine.activity_id = a.id AND mine.student_id = ?
             LEFT JOIN attendance att ON att.activity_id = a.id AND att.student_id = mine.student_id
+            LEFT JOIN waitlist q ON q.activity_id=a.id AND q.student_id=?
+            LEFT JOIN feedback fb ON fb.activity_id=a.id AND fb.student_id=mine.student_id
             """;
 
-    private final JdbcDataSource source = new JdbcDataSource();
+    private final JdbcConnectionPool source;
     private final Clock clock;
 
     CampusStore(Path directory, Clock clock) throws IOException, SQLException {
         this.clock = clock;
         Path file = Files.createDirectories(directory).resolve("campus").toAbsolutePath();
-        source.setURL("jdbc:h2:file:" + file.toString().replace('\\', '/'));
-        source.setUser("campus");
-        try (Connection connection = source.getConnection();
+        JdbcDataSource config = new JdbcDataSource();
+        config.setURL("jdbc:h2:file:" + file.toString().replace('\\', '/') + ";WRITE_DELAY=0");
+        config.setUser("campus");
+        try (Connection connection = config.getConnection();
              var sql = CampusStore.class.getResourceAsStream("/db/schema.sql")) {
             if (sql == null) throw new IOException("Database schema is missing");
             try (var reader = new InputStreamReader(sql, StandardCharsets.UTF_8)) {
                 RunScript.execute(connection, reader);
             }
         }
+        source = JdbcConnectionPool.create(config);
+        source.setMaxConnections(24);
+    }
+
+    @Override
+    public void close() {
+        source.dispose();
     }
 
     void seedDemo(String password) throws SQLException {
@@ -130,7 +150,7 @@ final class CampusStore {
     User authenticate(String username, String password) throws SQLException {
         try (Connection connection = source.getConnection();
              PreparedStatement query = connection.prepareStatement(
-                     "SELECT id, display_name, role, password_hash FROM campus_users WHERE username = ?")) {
+                     "SELECT id, display_name, role, password_hash, session_version FROM campus_users WHERE username = ? AND enabled")) {
             query.setString(1, username);
             try (ResultSet rows = query.executeQuery()) {
                 if (!rows.next()) {
@@ -138,13 +158,105 @@ final class CampusStore {
                     return null;
                 }
                 if (!Passwords.matches(password, rows.getString("password_hash"))) return null;
-                return new User(rows.getLong("id"), rows.getString("display_name"), Role.valueOf(rows.getString("role")));
+                return new User(rows.getLong("id"), rows.getString("display_name"), Role.valueOf(rows.getString("role")),
+                        rows.getLong("session_version"));
             }
         }
     }
 
+    boolean active(User user) throws SQLException {
+        try (var db = source.getConnection();
+             var query = db.prepareStatement("SELECT 1 FROM campus_users WHERE id=? AND enabled AND session_version=?")) {
+            query.setLong(1, user.id());
+            query.setLong(2, user.version());
+            try (var row = query.executeQuery()) { return row.next(); }
+        }
+    }
+
+    List<Account> accounts() throws SQLException {
+        List<Account> accounts = new ArrayList<>();
+        try (var db = source.getConnection(); var query = db.createStatement();
+             var rows = query.executeQuery("SELECT id, username, display_name, role, enabled FROM campus_users ORDER BY id")) {
+            while (rows.next()) accounts.add(new Account(rows.getLong(1), rows.getString(2),
+                    rows.getString(3), Role.valueOf(rows.getString(4)), rows.getBoolean(5)));
+        }
+        return accounts;
+    }
+
+    boolean setAccount(long id, boolean enabled) throws SQLException {
+        return transact(db -> update(db, """
+                UPDATE campus_users SET enabled=?, session_version=session_version+1
+                WHERE id=? AND role<>'ADMIN' AND enabled<>?
+                """, enabled, id, enabled) == 1);
+    }
+
+    List<Category> categories() throws SQLException {
+        List<Category> result = new ArrayList<>();
+        try (var db = source.getConnection(); var query = db.createStatement();
+             var rows = query.executeQuery("SELECT name, enabled FROM categories ORDER BY name")) {
+            while (rows.next()) result.add(new Category(rows.getString(1), rows.getBoolean(2)));
+        }
+        return result;
+    }
+
+    boolean addCategory(String name) throws SQLException {
+        try {
+            return transact(db -> update(db, "INSERT INTO categories(name) VALUES (?)", name) == 1);
+        } catch (SQLException failure) {
+            if ("23505".equals(failure.getSQLState())) return false;
+            throw failure;
+        }
+    }
+
+    boolean setCategory(String name, boolean enabled) throws SQLException {
+        return transact(db -> update(db, "UPDATE categories SET enabled=? WHERE name=? AND enabled<>?",
+                enabled, name, enabled) == 1);
+    }
+
+    List<Activity> allActivities() throws SQLException {
+        return list(0, "ORDER BY a.id DESC");
+    }
+
+    boolean editActivity(long id, String title, String description) throws SQLException {
+        return transact(db -> update(db, """
+                UPDATE activities SET title=?, description=? WHERE id=? AND event_start>? AND status<>'REJECTED'
+                """, title, description, id, now()) == 1);
+    }
+
+    FeedbackResult rate(long activity, long student, int stars, String comment) throws SQLException {
+        if (stars < 1 || stars > 5 || comment == null || comment.isBlank() || comment.length() > 500)
+            return FeedbackResult.INVALID;
+        return transact(db -> {
+            Event event = lockEvent(db, activity);
+            if (event == null) return FeedbackResult.MISSING;
+            if (now().isBefore(event.end())) return FeedbackResult.TOO_EARLY;
+            try (var query = db.prepareStatement("""
+                    SELECT f.stars FROM attendance t LEFT JOIN feedback f
+                    ON f.activity_id=t.activity_id AND f.student_id=t.student_id
+                    WHERE t.activity_id=? AND t.student_id=?
+                    """)) {
+                query.setLong(1, activity);
+                query.setLong(2, student);
+                try (var rows = query.executeQuery()) {
+                    if (!rows.next()) return FeedbackResult.ABSENT;
+                    if (rows.getObject(1) != null) return FeedbackResult.DUPLICATE;
+                }
+            }
+            update(db, "INSERT INTO feedback(activity_id, student_id, stars, comment_text) VALUES (?, ?, ?, ?)",
+                    activity, student, stars, comment.strip());
+            return FeedbackResult.SUCCESS;
+        });
+    }
+
     List<Activity> catalog(long student) throws SQLException {
-        return list(student, "WHERE a.status = 'APPROVED' ORDER BY a.event_start, a.id");
+        return catalog(student, "", "");
+    }
+
+    List<Activity> catalog(long student, String search, String category) throws SQLException {
+        return list(student, """
+                WHERE a.status = 'APPROVED' AND LOCATE(LOWER(?), LOWER(a.title)) > 0
+                  AND (? = '' OR a.category = ?) ORDER BY a.event_start, a.id
+                """, search, category, category);
     }
 
     List<Activity> organized(long organizer) throws SQLException {
@@ -156,7 +268,10 @@ final class CampusStore {
     }
 
     List<Activity> registrations(long student) throws SQLException {
-        return list(student, "WHERE mine.student_id IS NOT NULL ORDER BY mine.changed_at DESC, a.id DESC");
+        return list(student, """
+                WHERE mine.student_id IS NOT NULL OR q.ticket IS NOT NULL
+                ORDER BY a.event_start DESC, a.id DESC
+                """);
     }
 
     Roster roster(long organizer, long activity) throws SQLException {
@@ -175,7 +290,8 @@ final class CampusStore {
                 if (!rows.next()) return null;
                 roster = new Roster(activity, rows.getString("title"), Status.valueOf(rows.getString("status")),
                         rows.getObject("event_start", LocalDateTime.class), rows.getObject("event_end", LocalDateTime.class),
-                        rows.getString("checkin_code"), rows.getObject("expires_at", LocalDateTime.class), attendees);
+                        rows.getString("checkin_code"), rows.getObject("expires_at", LocalDateTime.class), attendees,
+                        new ArrayList<>());
             }
             try (PreparedStatement query = connection.prepareStatement("""
                     SELECT u.display_name, u.username, r.changed_at, att.checked_in_at
@@ -190,13 +306,29 @@ final class CampusStore {
                                 rows.getObject(3, LocalDateTime.class), rows.getObject(4, LocalDateTime.class)));
                     }
                 }
-                return roster;
             }
+            try (var query = connection.prepareStatement(
+                    "SELECT stars, comment_text FROM feedback WHERE activity_id=? ORDER BY student_id")) {
+                query.setLong(1, activity);
+                try (var rows = query.executeQuery()) {
+                    while (rows.next()) roster.feedback().add(new Feedback(rows.getInt(1), rows.getString(2)));
+                }
+            }
+            return roster;
         }
     }
 
-    void submit(long organizer, Draft draft) throws SQLException {
-        transact(connection -> insertActivity(connection, organizer, draft));
+    boolean submit(long organizer, Draft draft) throws SQLException {
+        return transact(connection -> {
+            try (var query = connection.prepareStatement("SELECT enabled FROM categories WHERE name=? FOR UPDATE")) {
+                query.setString(1, draft.category());
+                try (var row = query.executeQuery()) {
+                    if (!row.next() || !row.getBoolean(1)) return false;
+                }
+            }
+            insertActivity(connection, organizer, draft);
+            return true;
+        });
     }
 
     boolean review(long activity, long reviewer, Status decision) throws SQLException {
@@ -206,45 +338,15 @@ final class CampusStore {
     }
 
     BookingResult register(long activity, long student) throws SQLException {
-        return changeEnrollment(activity, student, true);
+        return changeEnrollment(activity, student, EnrollmentService.Action.REGISTER);
     }
 
     BookingResult cancel(long activity, long student) throws SQLException {
-        return changeEnrollment(activity, student, false);
+        return changeEnrollment(activity, student, EnrollmentService.Action.CANCEL);
     }
 
-    private BookingResult changeEnrollment(long activity, long student, boolean shouldRegister) throws SQLException {
-        return transact(connection -> {
-            // The same activity lock serializes all changes to its remaining seats.
-            try (PreparedStatement lock = connection.prepareStatement("""
-                    SELECT registration_start, registration_end
-                    FROM activities WHERE id = ? AND status = 'APPROVED' FOR UPDATE
-                    """)) {
-                lock.setLong(1, activity);
-                try (ResultSet rows = lock.executeQuery()) {
-                    if (!rows.next()) return BookingResult.MISSING;
-                    LocalDateTime now = now();
-                    if (now.isBefore(rows.getObject(1, LocalDateTime.class))
-                            || !now.isBefore(rows.getObject(2, LocalDateTime.class))) return BookingResult.CLOSED;
-                }
-            }
-
-            Enrollment current = enrollment(connection, activity, student);
-            if (shouldRegister && current == Enrollment.REGISTERED) return BookingResult.DUPLICATE;
-            if (!shouldRegister && current != Enrollment.REGISTERED) return BookingResult.NOT_REGISTERED;
-            if (shouldRegister && !hasRoom(connection, activity)) return BookingResult.FULL;
-            try (PreparedStatement save = connection.prepareStatement("""
-                    MERGE INTO registrations (activity_id, student_id, status, changed_at)
-                    KEY (activity_id, student_id) VALUES (?, ?, ?, ?)
-                    """)) {
-                save.setLong(1, activity);
-                save.setLong(2, student);
-                save.setString(3, shouldRegister ? "REGISTERED" : "CANCELLED");
-                save.setObject(4, now());
-                save.executeUpdate();
-            }
-            return BookingResult.SUCCESS;
-        });
+    BookingResult changeEnrollment(long activity, long student, EnrollmentService.Action action) throws SQLException {
+        return transact(db -> EnrollmentService.change(db, clock, activity, student, action));
     }
 
     private record Event(long owner, LocalDateTime start, LocalDateTime end) {
@@ -353,7 +455,7 @@ final class CampusStore {
         });
     }
 
-    private static Enrollment enrollment(Connection connection, long activity, long student) throws SQLException {
+    static Enrollment enrollment(Connection connection, long activity, long student) throws SQLException {
         try (PreparedStatement query = connection.prepareStatement(
                 "SELECT status FROM registrations WHERE activity_id = ? AND student_id = ?")) {
             query.setLong(1, activity);
@@ -364,24 +466,19 @@ final class CampusStore {
         }
     }
 
-    private static boolean hasRoom(Connection connection, long activity) throws SQLException {
-        try (PreparedStatement query = connection.prepareStatement("""
-                SELECT a.capacity - (SELECT COUNT(*) FROM registrations r
-                    WHERE r.activity_id = a.id AND r.status = 'REGISTERED')
-                FROM activities a WHERE a.id = ?
-                """)) {
-            query.setLong(1, activity);
-            try (ResultSet rows = query.executeQuery()) {
-                return rows.next() && rows.getInt(1) > 0;
-            }
+    static int update(Connection db, String sql, Object... values) throws SQLException {
+        try (var query = db.prepareStatement(sql)) {
+            for (int i = 0; i < values.length; i++) query.setObject(i + 1, values[i]);
+            return query.executeUpdate();
         }
     }
 
-    private List<Activity> list(long student, String clause, long... parameters) throws SQLException {
+    private List<Activity> list(long student, String clause, Object... parameters) throws SQLException {
         try (Connection connection = source.getConnection();
              PreparedStatement query = connection.prepareStatement(LIST + clause)) {
             query.setLong(1, student);
-            for (int i = 0; i < parameters.length; i++) query.setLong(i + 2, parameters[i]);
+            query.setLong(2, student);
+            for (int i = 0; i < parameters.length; i++) query.setObject(i + 3, parameters[i]);
             List<Activity> result = new ArrayList<>();
             try (ResultSet rows = query.executeQuery()) {
                 while (rows.next()) {
@@ -392,9 +489,11 @@ final class CampusStore {
                             rows.getObject("event_start", LocalDateTime.class), rows.getObject("event_end", LocalDateTime.class),
                             rows.getInt("capacity"), readFence(rows));
                     String state = rows.getString("enrollment");
+                    String queue = rows.getString("queue_state");
                     result.add(new Activity(rows.getLong("id"), draft, Status.valueOf(rows.getString("status")),
                             rows.getInt("registered"), state == null ? null : Enrollment.valueOf(state),
-                            rows.getObject("checked_in_at", LocalDateTime.class)));
+                            rows.getObject("checked_in_at", LocalDateTime.class),
+                            queue == null ? null : QueueState.valueOf(queue), rows.getInt("queue_pos"), rows.getInt("stars")));
                 }
             }
             return result;

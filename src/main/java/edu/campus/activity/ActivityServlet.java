@@ -15,13 +15,11 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
-import java.util.List;
 import java.util.Locale;
 
 import static edu.campus.activity.CampusStore.*;
 
 public final class ActivityServlet extends HttpServlet {
-    static final List<String> CATEGORIES = List.of("讲座", "竞赛", "文体活动", "志愿服务", "其他");
     private static final Clock CAMPUS_TIME = Clock.system(ZoneId.of("Asia/Shanghai"));
     private transient CampusStore store;
 
@@ -35,8 +33,14 @@ public final class ActivityServlet extends HttpServlet {
             store = new CampusStore(directory, CAMPUS_TIME);
             store.seedDemo(System.getenv("CAMPUS_DEMO_PASSWORD"));
         } catch (IOException | SQLException | IllegalArgumentException failure) {
+            if (store != null) store.close();
             throw new ServletException("Could not initialize campus activity data", failure);
         }
+    }
+
+    @Override
+    public void destroy() {
+        if (store != null) store.close();
     }
 
     @Override
@@ -57,6 +61,11 @@ public final class ActivityServlet extends HttpServlet {
         response.setHeader("Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
         try {
+            User loggedIn = currentUser(request);
+            if (loggedIn != null && !store.active(loggedIn)) {
+                request.getSession().invalidate();
+                throw new Problem(401, "账号状态已改变，请重新登录。", "/login");
+            }
             if (post) dispatchPost(request, response);
             else dispatchGet(request, response);
         } catch (Problem problem) {
@@ -73,28 +82,59 @@ public final class ActivityServlet extends HttpServlet {
         User user = currentUser(request);
         Pages pages = pages(request);
         LocalDateTime now = LocalDateTime.now(CAMPUS_TIME);
-        String content = switch (route(request)) {
-            case "/" -> pages.catalog(store.catalog(user != null && user.role() == Role.STUDENT ? user.id() : 0), now);
+        String route = route(request);
+        if (route.equals("/export")) {
+            Roster roster = ownedRoster(request, user);
+            response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            response.setHeader("Content-Disposition", "attachment; filename=roster-" + roster.id() + ".xlsx");
+            RosterExport.write(roster, response.getOutputStream());
+            return;
+        }
+        String content = switch (route) {
+            case "/" -> {
+                String search = filter(request, "q", 100);
+                String category = filter(request, "category", 20);
+                long student = user != null && user.role() == Role.STUDENT ? user.id() : 0;
+                yield pages.catalog(store.catalog(student, search, category), now, store.categories(), search, category);
+            }
             case "/login" -> pages.login();
-            case "/organizer" -> pages.organizer(store.organized(require(user, Role.ORGANIZER).id()));
+            case "/organizer" -> pages.organizer(store.organized(require(user, Role.ORGANIZER).id()), store.categories());
             case "/admin" -> {
                 require(user, Role.ADMIN);
                 yield pages.admin(store.pending());
             }
-            case "/registrations" -> pages.registrations(store.registrations(require(user, Role.STUDENT).id()), now);
-            case "/roster" -> {
-                long owner = require(user, Role.ORGANIZER).id();
-                Roster roster = store.roster(owner, positiveNumber(request.getParameter("activityId")));
-                if (roster == null) throw new Problem(404, "未找到你管理的活动。", "/organizer");
-                yield pages.roster(roster, now);
+            case "/management" -> {
+                require(user, Role.ADMIN);
+                yield pages.management(store.accounts(), store.categories());
             }
-            case "/logout", "/submit", "/review", "/register", "/cancel", "/open-checkin", "/check-in" -> {
+            case "/activities" -> {
+                require(user, Role.ADMIN);
+                yield pages.activities(store.allActivities(), now);
+            }
+            case "/registrations" -> pages.registrations(store.registrations(require(user, Role.STUDENT).id()), now);
+            case "/roster" -> pages.roster(ownedRoster(request, user), now);
+            case "/logout", "/submit", "/review", "/register", "/cancel", "/open-checkin", "/check-in",
+                    "/join", "/leave", "/rate", "/account", "/category", "/edit" -> {
                 response.setHeader("Allow", "POST");
                 throw new Problem(405, "请从页面提交此操作。", "/");
             }
             default -> throw new Problem(404, "找不到此页面。", "/");
         };
         html(response, content);
+    }
+
+    private Roster ownedRoster(HttpServletRequest request, User user) throws SQLException, Problem {
+        long owner = require(user, Role.ORGANIZER).id();
+        Roster roster = store.roster(owner, positiveNumber(request.getParameter("activityId")));
+        if (roster == null) throw new Problem(404, "未找到你管理的活动。", "/organizer");
+        return roster;
+    }
+
+    private static String filter(HttpServletRequest request, String name, int max) throws Problem {
+        String value = request.getParameter(name);
+        if (value == null) return "";
+        if (value.length() > max) throw new Problem(400, "筛选内容过长。", "/");
+        return value.strip();
     }
 
     private void dispatchPost(HttpServletRequest request, HttpServletResponse response) throws SQLException, Problem {
@@ -127,7 +167,8 @@ public final class ActivityServlet extends HttpServlet {
             }
             case "/submit" -> {
                 long organizer = require(user, Role.ORGANIZER).id();
-                store.submit(organizer, draft(request));
+                if (!store.submit(organizer, draft(request)))
+                    throw new Problem(400, "请选择有效的活动分类。", "/organizer");
                 redirect(request, response, "/organizer", "活动已提交，等待管理员审核。");
             }
             case "/review" -> {
@@ -143,13 +184,69 @@ public final class ActivityServlet extends HttpServlet {
                 }
                 redirect(request, response, "/admin", "审核结果已保存。");
             }
-            case "/register", "/cancel" -> {
+            case "/account", "/category" -> {
+                require(user, Role.ADMIN);
+                String back = "/management";
+                String operation = field(request, "operation", 10, back);
+                boolean enable = operation.equals("enable");
+                boolean changed;
+                if (route.equals("/category") && operation.equals("add")) {
+                    changed = store.addCategory(field(request, "category", 20, back));
+                } else {
+                    if (!enable && !operation.equals("disable")) throw new Problem(400, "请选择启用或停用。", back);
+                    changed = route.equals("/account")
+                            ? store.setAccount(positiveNumber(request.getParameter("userId")), enable)
+                            : store.setCategory(field(request, "category", 20, back), enable);
+                }
+                if (!changed) throw new Problem(409, "名称已存在、状态未改变或目标不可修改。", back);
+                redirect(request, response, back, "管理设置已更新。");
+            }
+            case "/edit" -> {
+                require(user, Role.ADMIN);
+                String back = "/activities";
+                if (!store.editActivity(positiveNumber(request.getParameter("activityId")),
+                        field(request, "title", 100, back), field(request, "description", 1500, back)))
+                    throw new Problem(409, "仅可修改尚未开始且未驳回的活动。", back);
+                redirect(request, response, back, "活动信息已更新。");
+            }
+            case "/rate" -> {
+                long student = require(user, Role.STUDENT).id();
+                String back = "/registrations";
+                String stars = field(request, "stars", 1, back);
+                if (!stars.matches("[1-5]")) throw new Problem(400, "请选择 1 至 5 星。", back);
+                switch (store.rate(positiveNumber(request.getParameter("activityId")), student,
+                        Integer.parseInt(stars), field(request, "comment", 500, back))) {
+                    case SUCCESS -> redirect(request, response, back, "评价已提交。");
+                    case MISSING -> throw new Problem(404, "找不到此活动。", back);
+                    case INVALID -> throw new Problem(400, "请填写有效评价。", back);
+                    case TOO_EARLY -> throw new Problem(409, "活动结束后才能评价。", back);
+                    case ABSENT -> throw new Problem(403, "只有已签到的学生可以评价。", back);
+                    case DUPLICATE -> throw new Problem(409, "你已评价此活动。", back);
+                }
+            }
+            case "/register", "/cancel", "/join", "/leave" -> {
                 long student = require(user, Role.STUDENT).id();
                 long activity = positiveNumber(request.getParameter("activityId"));
-                boolean registering = route.equals("/register");
-                BookingResult result = registering ? store.register(activity, student) : store.cancel(activity, student);
+                EnrollmentService.Action action = switch (route) {
+                    case "/register" -> EnrollmentService.Action.REGISTER;
+                    case "/cancel" -> EnrollmentService.Action.CANCEL;
+                    case "/join" -> EnrollmentService.Action.JOIN;
+                    case "/leave" -> EnrollmentService.Action.LEAVE;
+                    default -> throw new IllegalStateException(route);
+                };
+                BookingResult result = store.changeEnrollment(activity, student, action);
                 switch (result) {
-                    case SUCCESS -> redirect(request, response, "/registrations", registering ? "报名成功。" : "报名已取消。");
+                    case SUCCESS -> redirect(request, response, "/registrations", switch (action) {
+                        case REGISTER -> "报名成功。";
+                        case CANCEL -> "报名已取消。";
+                        case JOIN -> "已加入候补。空位按排队顺序递补，请留意我的报名。";
+                        case LEAVE -> "已退出候补。";
+                    });
+                    case CONFLICT -> throw new Problem(409, "活动举办时间与已报名活动冲突，请先核对我的报名。", "/registrations");
+                    case DISABLED -> throw new Problem(403, "账号已停用。", "/login");
+                    case AVAILABLE -> throw new Problem(409, "已有空位，请直接报名。", "/");
+                    case QUEUED -> throw new Problem(409, "你已在候补队列中。", "/registrations");
+                    case NOT_WAITING -> throw new Problem(409, "候补状态已变化，请刷新记录。", "/registrations");
                     case MISSING -> throw new Problem(404, "找不到已发布的活动。", "/");
                     case CLOSED -> throw new Problem(409, "当前不在活动报名时段。", "/");
                     case DUPLICATE -> throw new Problem(409, "你已经报名此活动。", "/registrations");
@@ -189,7 +286,6 @@ public final class ActivityServlet extends HttpServlet {
         String path = "/organizer";
         String title = field(request, "title", 100, path);
         String category = field(request, "category", 20, path);
-        if (!CATEGORIES.contains(category)) throw new Problem(400, "请选择有效的活动分类。", path);
         String location = field(request, "location", 100, path);
         String description = field(request, "description", 1500, path);
         long capacity = positiveNumber(request.getParameter("capacity"));
