@@ -17,6 +17,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -57,8 +59,9 @@ final class CampusStore implements AutoCloseable {
         LOCATION_REQUIRED, OUTSIDE_FENCE, RETRY_LOCATION
     }
 
+    record Content(String host, String cover, int spot, String agenda, String notes) {}
     record Activity(long id, Draft details, Status status, int registered, Enrollment enrollment,
-                    LocalDateTime checkedInAt, QueueState queue, int position, int stars) {}
+                    LocalDateTime checkedInAt, QueueState queue, int position, int stars, Content content) {}
     record Attendee(String name, String username, LocalDateTime registeredAt, LocalDateTime checkedInAt) {}
     record Roster(long id, String title, Status status, LocalDateTime start, LocalDateTime end,
                   String code, LocalDateTime expiresAt, List<Attendee> attendees, List<Feedback> feedback) {}
@@ -67,13 +70,16 @@ final class CampusStore implements AutoCloseable {
     static final int CODE_MINUTES = 5;
 
     private static final String LIST = """
-            SELECT a.*, (SELECT COUNT(*) FROM registrations r
+            SELECT a.*, COALESCE(c.host, u.display_name) AS host, c.cover, c.spot, c.agenda, c.notes,
+              (SELECT COUNT(*) FROM registrations r
               WHERE r.activity_id = a.id AND r.status = 'REGISTERED') AS registered,
               mine.status AS enrollment, att.checked_in_at, f.center_lat, f.center_lon, f.radius_m,
               q.state AS queue_state, fb.stars,
               CASE WHEN q.state='WAITING' THEN (SELECT COUNT(*) FROM waitlist w
                   WHERE w.activity_id=a.id AND w.state='WAITING' AND w.ticket<=q.ticket) ELSE 0 END AS queue_pos
             FROM activities a
+            JOIN campus_users u ON u.id = a.organizer_id
+            LEFT JOIN activity_content c ON c.activity_id = a.id
             LEFT JOIN activity_fences f ON f.activity_id = a.id
             LEFT JOIN registrations mine ON mine.activity_id = a.id AND mine.student_id = ?
             LEFT JOIN attendance att ON att.activity_id = a.id AND att.student_id = mine.student_id
@@ -125,6 +131,7 @@ final class CampusStore implements AutoCloseable {
                         "交流校园摄影作品并分享拍摄经验。", now.minusDays(1), now.plusDays(6),
                         now.plusDays(7), now.plusDays(7).plusHours(2), 20, null);
                 review(connection, insertActivity(connection, organizer, example), reviewer, Status.APPROVED);
+                seedShowcase(connection, organizer, reviewer, now);
             }
             if (newSecondOrganizer) {
                 LocalDateTime now = now().withSecond(0).withNano(0);
@@ -145,6 +152,28 @@ final class CampusStore implements AutoCloseable {
             }
             return null;
         });
+    }
+
+    private void seedShowcase(Connection db, long owner, long reviewer, LocalDateTime now) throws SQLException {
+        try (var stream = CampusStore.class.getResourceAsStream("/db/showcase.tsv")) {
+            if (stream == null) throw new SQLException("Missing demo activity resource");
+            var reader = new java.io.BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] fields = line.split("\t", -1);
+                if (fields.length != 13) throw new SQLException("Invalid demo activity resource");
+                LocalDate date = now.toLocalDate().plusDays(Integer.parseInt(fields[0]));
+                LocalDateTime start = date.atTime(LocalTime.parse(fields[1]));
+                Draft draft = new Draft(fields[3], fields[4], fields[5], fields[10], now.minusDays(1),
+                        start, start, date.atTime(LocalTime.parse(fields[2])), Integer.parseInt(fields[6]), null);
+                long id = insertActivity(db, owner, draft);
+                saveContent(db, id, new Content(fields[7], fields[8], Integer.parseInt(fields[9]),
+                        fields[11].replace('|', '\n'), fields[12]));
+                review(db, id, reviewer, Status.APPROVED);
+            }
+        } catch (IOException e) {
+            throw new SQLException("Cannot read demo activities", e);
+        }
     }
 
     User authenticate(String username, String password) throws SQLException {
@@ -259,6 +288,47 @@ final class CampusStore implements AutoCloseable {
                 """, search, category, category);
     }
 
+    Activity published(long student, long id) throws SQLException {
+        var matches = list(student, "WHERE a.status='APPROVED' AND a.id=?", id);
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    record Participation(long id, String title, String category, LocalDateTime end,
+                         LocalDate registered, LocalDate attended, int count) {}
+
+    List<Participation> participation(User viewer) throws SQLException {
+        String scope = switch (viewer.role()) {
+            case ADMIN -> "";
+            case ORGANIZER -> "AND a.organizer_id = ?";
+            default -> throw new IllegalArgumentException("Staff access required");
+        };
+        String sql = """
+                SELECT a.id, a.title, a.category, a.event_end, CAST(r.changed_at AS DATE),
+                       CAST(t.checked_in_at AS DATE), COUNT(r.student_id)
+                FROM activities a
+                LEFT JOIN registrations r ON a.id=r.activity_id AND r.status='REGISTERED'
+                LEFT JOIN attendance t ON a.id=t.activity_id AND t.student_id=r.student_id
+                WHERE a.status='APPROVED'
+                """ + scope + """
+
+                GROUP BY a.id, a.title, a.category, a.event_end, CAST(r.changed_at AS DATE),
+                         CAST(t.checked_in_at AS DATE)
+                ORDER BY a.id
+                """;
+        try (var db = source.getConnection(); var query = db.prepareStatement(sql)) {
+            if (viewer.role() == Role.ORGANIZER) query.setLong(1, viewer.id());
+            var result = new ArrayList<Participation>();
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    result.add(new Participation(rows.getLong(1), rows.getString(2), rows.getString(3),
+                            rows.getObject(4, LocalDateTime.class), rows.getObject(5, LocalDate.class),
+                            rows.getObject(6, LocalDate.class), rows.getInt(7)));
+                }
+            }
+            return result;
+        }
+    }
+
     List<Activity> organized(long organizer) throws SQLException {
         return list(0, "WHERE a.organizer_id = ? ORDER BY a.id DESC", organizer);
     }
@@ -318,7 +388,18 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
+    private static void saveContent(Connection db, long id, Content content) throws SQLException {
+        update(db, """
+                INSERT INTO activity_content(activity_id, host, cover, spot, agenda, notes)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, id, content.host(), content.cover(), content.spot(), content.agenda(), content.notes());
+    }
+
     boolean submit(long organizer, Draft draft) throws SQLException {
+        return submit(organizer, draft, null);
+    }
+
+    boolean submit(long organizer, Draft draft, Content content) throws SQLException {
         return transact(connection -> {
             try (var query = connection.prepareStatement("SELECT enabled FROM categories WHERE name=? FOR UPDATE")) {
                 query.setString(1, draft.category());
@@ -326,7 +407,8 @@ final class CampusStore implements AutoCloseable {
                     if (!row.next() || !row.getBoolean(1)) return false;
                 }
             }
-            insertActivity(connection, organizer, draft);
+            long id = insertActivity(connection, organizer, draft);
+            if (content != null) saveContent(connection, id, content);
             return true;
         });
     }
@@ -493,7 +575,9 @@ final class CampusStore implements AutoCloseable {
                     result.add(new Activity(rows.getLong("id"), draft, Status.valueOf(rows.getString("status")),
                             rows.getInt("registered"), state == null ? null : Enrollment.valueOf(state),
                             rows.getObject("checked_in_at", LocalDateTime.class),
-                            queue == null ? null : QueueState.valueOf(queue), rows.getInt("queue_pos"), rows.getInt("stars")));
+                            queue == null ? null : QueueState.valueOf(queue), rows.getInt("queue_pos"), rows.getInt("stars"),
+                            new Content(rows.getString("host"), rows.getString("cover"), rows.getInt("spot"),
+                                    rows.getString("agenda"), rows.getString("notes"))));
                 }
             }
             return result;

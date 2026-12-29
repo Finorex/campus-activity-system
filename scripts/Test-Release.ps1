@@ -70,6 +70,13 @@ try {
     }
     $organizerPage = Get-Page '/organizer' $organizer
     Assert-Page $organizerPage 200 '用当前位置填入中心'
+    $draft.host = '科技社'
+    $draft.agenda = "14:00 集合 欢迎参加`n14:10 <流程>"
+    $draft.notes = '须知 <测试>'
+    $draft.cover = 'campus5'
+    $invalidCover = $draft.Clone()
+    $invalidCover.cover = '../invalid'
+    Assert-Page (Send-Form '/submit' $organizer $organizerPage $invalidCover) 400 '封面无效'
     $fenced = $draft.Clone()
     $fenced.title = '定位签到讲座'
     $fenced.centerLat = '31.22'
@@ -101,10 +108,22 @@ try {
 
     $adminPage = Get-Page '/admin' $admin
     $activity = Find-Activity $adminPage $draft.title
+    Assert-Page (Get-Page "/detail?activityId=$activity" $guest) 404 '找不到已发布'
+    Assert-Page (Get-Page '/calendar' $guest) 401 '请先登录'
+    Assert-Page (Get-Page '/calendar?date=2026-02-30' $student) 400 '日期无效'
+    Assert-Page (Get-Page '/calendar' $admin) 403 '无权'
+    Assert-Page (Get-Page '/dashboard' $student) 403 '无权'
     Assert-Page (Send-Form '/register' $student (Get-Page '/' $student) @{ activityId = $activity }) 404 '找不到已发布的活动'
     Assert-Page (Send-Form '/review' $admin $adminPage @{ activityId = $activity; decision = 'approve' }) 200 '审核结果已保存'
     Assert-Page (Send-Form '/review' $admin $adminPage @{ activityId = $activity; decision = 'approve' }) 409 '已审核'
     Assert-Page (Get-Page '/' $student) 200 $draft.title
+    $detail = Get-Page "/detail?activityId=$activity" $guest
+    foreach ($value in '科技社','&lt;流程&gt;','须知 &lt;测试&gt;','campus5.jpg','登录后报名') {
+        Assert-Page $detail 200 $value
+    }
+    $fenceDetail = Get-Page "/detail?activityId=$fenceId" $student
+    Assert-Page $fenceDetail 200 '半径 135 米'
+    if ($fenceDetail.Content.Contains('121.47')) { throw 'Public detail exposed center.' }
 
     $rejected = $draft.Clone()
     $rejected.title = '驳回后不可见的活动'
@@ -134,6 +153,9 @@ try {
     Assert-Page (Invoke-WebRequest @requestWithoutToken) 403 '表单已失效'
     $page = Send-Form '/register' $student (Get-Page '/' $student) @{ activityId = $activity }
     Assert-Page $page 200 '报名成功'
+    $day = $draft.eventStart.Substring(0,10)
+    Assert-Page (Get-Page "/calendar?date=$day" $student) 200 $draft.title
+    Assert-Hidden (Get-Page "/calendar?date=$day" $otherStudent) $draft.title
     Assert-Page $page 200 '已报名'
     Assert-Page (Send-Form '/register' $student $page @{ activityId = $activity }) 409 '已经报名'
     Assert-Page (Send-Form '/register' $otherStudent (Get-Page '/' $otherStudent) @{ activityId = $activity }) 409 '名额已满'
@@ -142,6 +164,7 @@ try {
 
     $page = Send-Form '/cancel' $student $page @{ activityId = $activity }
     Assert-Page $page 200 '报名已取消'
+    Assert-Hidden (Get-Page "/calendar?date=$day" $student) $draft.title
     Assert-Page $page 200 '已取消'
     Assert-Page (Get-Page "/roster?activityId=$activity" $organizer) 200 '暂无有效报名'
     Assert-Page (Send-Form '/register' $otherStudent (Get-Page '/' $otherStudent) @{ activityId = $activity }) 200 '报名成功'
@@ -151,8 +174,12 @@ try {
     Assert-Page $catalog 200 '加入候补'
     $seat = @{activityId=$activity}
     Assert-Page (Send-Form '/join' $student $catalog $seat) 200 '候补第 1 位'
+    $waiting = Get-Page "/calendar?date=$day" $student
+    Assert-Page $waiting 200 $draft.title
+    Assert-Page $waiting 200 'chip amber'
     Assert-Page (Send-Form '/join' $student $catalog $seat) 409 '已在候补'
     Assert-Page (Send-Form '/leave' $student $catalog $seat) 200 '已退出候补'
+    Assert-Hidden (Get-Page "/calendar?date=$day" $student) $draft.title
     Assert-Page (Send-Form '/join' $student $catalog $seat) 200 '已加入候补'
     Assert-Page (Send-Form '/cancel' $otherStudent (Get-Page '/' $otherStudent) $seat) 200 '报名已取消'
     Assert-Page (Get-Page '/registrations' $student) 200 '候补成功'
@@ -162,10 +189,15 @@ try {
     $filtered = Get-Page ('/?q=' + [uri]::EscapeDataString('单席位') + '&category=' + [uri]::EscapeDataString('讲座')) $student
     Assert-Page $filtered 200 $draft.title
     Assert-Hidden $filtered $fenced.title
-    Assert-Page (Get-Page ('/?category=' + [uri]::EscapeDataString('竞赛')) $student) 200 '没有符合条件'
+    Assert-Page (Get-Page ('/?category=' + [uri]::EscapeDataString('竞赛')) $student) 200 '校园创新创意挑战赛'
+    Assert-Page (Get-Page '/?q=missing-event-92137' $student) 200 '没有符合条件'
     Write-Host 'PASS: HTTP waitlist, promotion, conflict and combined catalog filters.'
 
     $otherOwner = Open-Account 'demo-organizer2' '活动组织工作台'
+    Assert-Page (Get-Page '/dashboard' $otherOwner) 200 '暂无已发布活动'
+    Assert-Page (Get-Page '/dashboard' $organizer) 200 '近七日参与趋势'
+    Assert-Page (Get-Page '/dashboard' $admin) 200 '活动分类占比'
+    Write-Host 'PASS: published details, calendar isolation and queue changes, role-scoped dashboards.'
     $page = Get-Page '/registrations' $student
     Assert-Page $page 200 '确认签到'
     $onsite = Find-Activity $page '现场签到体验课'
