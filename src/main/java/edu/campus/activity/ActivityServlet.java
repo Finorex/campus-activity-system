@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
@@ -90,14 +91,37 @@ public final class ActivityServlet extends HttpServlet {
             RosterExport.write(roster, response.getOutputStream());
             return;
         }
+        long student = user != null && user.role() == Role.STUDENT ? user.id() : 0;
         String content = switch (route) {
+            case "/home" -> pages.home(store.catalog(student), now);
+            case "/detail" -> {
+                Activity activity = store.published(student, positiveNumber(request.getParameter("activityId")));
+                if (activity == null) throw new Problem(404, "找不到已发布的活动。", "/");
+                yield pages.detail(activity, now);
+            }
+            case "/calendar" -> {
+                require(user, Role.STUDENT);
+                String value = filter(request, "date", 10);
+                LocalDate day;
+                try {
+                    day = value.isEmpty() ? now.toLocalDate() : LocalDate.parse(value);
+                } catch (DateTimeParseException invalid) {
+                    throw new Problem(400, "日期无效。", "/calendar");
+                }
+                if (day.getYear() < 1 || day.getYear() > 9999)
+                    throw new Problem(400, "日期无效。", "/calendar");
+                yield pages.calendar(store.registrations(student), now, day);
+            }
+            case "/dashboard" -> {
+                if (user == null || user.role() != Role.ORGANIZER) require(user, Role.ADMIN);
+                yield pages.dashboard(store.participation(user), now);
+            }
             case "/" -> {
                 String search = filter(request, "q", 100);
                 String category = filter(request, "category", 20);
-                long student = user != null && user.role() == Role.STUDENT ? user.id() : 0;
                 yield pages.catalog(store.catalog(student, search, category), now, store.categories(), search, category);
             }
-            case "/login" -> pages.login();
+            case "/login" -> pages.login(studentLanding(request));
             case "/organizer" -> pages.organizer(store.organized(require(user, Role.ORGANIZER).id()), store.categories());
             case "/admin" -> {
                 require(user, Role.ADMIN);
@@ -130,6 +154,15 @@ public final class ActivityServlet extends HttpServlet {
         return roster;
     }
 
+    private static String studentLanding(HttpServletRequest request) throws Problem {
+        return switch (filter(request, "next", 20)) {
+            case "calendar" -> "/calendar";
+            case "registrations" -> "/registrations";
+            case "detail" -> "/detail?activityId=" + positiveNumber(request.getParameter("activityId"));
+            default -> "/";
+        };
+    }
+
     private static String filter(HttpServletRequest request, String name, int max) throws Problem {
         String value = request.getParameter(name);
         if (value == null) return "";
@@ -148,6 +181,7 @@ public final class ActivityServlet extends HttpServlet {
                 if (password == null || password.length() > 128) {
                     throw new Problem(400, "请填写有效的账号和密码。", "/login");
                 }
+                String destination = studentLanding(request);
                 User signedIn = store.authenticate(username, password);
                 if (signedIn == null) throw new Problem(401, "账号或密码不正确。", "/login");
                 request.changeSessionId();
@@ -155,7 +189,7 @@ public final class ActivityServlet extends HttpServlet {
                 session.setAttribute("user", signedIn);
                 session.setAttribute("csrf", Passwords.token());
                 String landing = switch (signedIn.role()) {
-                    case STUDENT -> "/";
+                    case STUDENT -> destination;
                     case ORGANIZER -> "/organizer";
                     case ADMIN -> "/admin";
                 };
@@ -167,7 +201,14 @@ public final class ActivityServlet extends HttpServlet {
             }
             case "/submit" -> {
                 long organizer = require(user, Role.ORGANIZER).id();
-                if (!store.submit(organizer, draft(request)))
+                String cover = filter(request, "cover", 16);
+                if (cover.isEmpty()) cover = "campus2";
+                if (!cover.matches("campus[1-6]")) throw new Problem(400, "封面无效。", "/organizer");
+                String host = filter(request, "host", 60);
+                Content content = new Content(host.isBlank() ? user.name() : host, cover,
+                        Character.digit(cover.charAt(6), 10), filter(request, "agenda", 1200),
+                        filter(request, "notes", 500));
+                if (!store.submit(organizer, draft(request), content))
                     throw new Problem(400, "请选择有效的活动分类。", "/organizer");
                 redirect(request, response, "/organizer", "活动已提交，等待管理员审核。");
             }
@@ -390,6 +431,7 @@ public final class ActivityServlet extends HttpServlet {
     }
 
     private static String route(HttpServletRequest request) {
+        if ("/index.html".equals(request.getServletPath())) return "/home";
         String path = request.getPathInfo();
         return path == null ? "/" : path;
     }

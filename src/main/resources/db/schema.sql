@@ -84,3 +84,12 @@ CREATE TABLE IF NOT EXISTS feedback (
     PRIMARY KEY (activity_id, student_id),
     FOREIGN KEY (activity_id, student_id) REFERENCES attendance(activity_id, student_id)
 );
+
+CREATE TABLE IF NOT EXISTS activity_content (
+    activity_id BIGINT PRIMARY KEY REFERENCES activities(id),
+    host VARCHAR(60) NOT NULL,
+    cover VARCHAR(16) NOT NULL,
+    spot INT NOT NULL CHECK (spot BETWEEN 1 AND 6),
+    agenda VARCHAR(1200) NOT NULL,
+    notes VARCHAR(500) NOT NULL
+);
