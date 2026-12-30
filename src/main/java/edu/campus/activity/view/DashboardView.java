@@ -1,70 +1,32 @@
-package edu.campus.activity;
+package edu.campus.activity.view;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import static edu.campus.activity.CampusStore.Participation;
-import static edu.campus.activity.Pages.escape;
+import edu.campus.activity.model.Dashboard;
+import static edu.campus.activity.view.Pages.escape;
 
 final class DashboardView {
     private static final String[] COLORS = {"#0a926a", "#77cc99", "#f5b650", "#819ee7", "#b09cde"};
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("MM/dd");
 
-    private static final class Event {
-        final Participation info;
-        int booked;
-        int present;
-
-        Event(Participation info) {
-            this.info = info;
-        }
-    }
-
-    static String render(List<Participation> rows, LocalDateTime now, boolean admin, String context) {
-        Map<Long, Event> events = new LinkedHashMap<>();
-        Map<String, Integer> categories = new LinkedHashMap<>();
-        int[] bookings = new int[7], arrivals = new int[7];
-        LocalDate start = now.toLocalDate().minusDays(6);
-        int booked = 0, present = 0, ended = 0, attended = 0;
-        for (Participation p : rows) {
-            Event event = events.computeIfAbsent(p.id(), key -> new Event(p));
-            event.booked += p.count();
-            booked += p.count();
-            addDay(bookings, start, p.registered(), p.count());
-            if (p.attended() != null) {
-                present += p.count();
-                event.present += p.count();
-                addDay(arrivals, start, p.attended(), p.count());
-            }
-        }
-        for (Event event : events.values()) {
-            categories.merge(event.info.category(), 1, Integer::sum);
-            if (!now.isBefore(event.info.end())) {
-                ended += event.booked;
-                attended += event.present;
-            }
-        }
-        String cards = metric("已发布活动", events.size(), admin ? "全校活动" : "我发布的活动", "green", "CalendarDays", context)
-                + metric("报名人次", booked, "不含取消与候补", "blue", "Users", context)
-                + metric("签到人次", present, "已完成签到", "violet", "UserRoundCheck", context)
-                + metric("到场率", rate(attended, ended), "仅统计已结束活动", "amber", "ChartPie", context);
+    static String render(Dashboard data, boolean admin, String context) {
+        String cards = metric("已发布活动", data.total(), admin ? "全校活动" : "我发布的活动", "green", "CalendarDays", context)
+                + metric("报名人次", data.booked(), "不含取消与候补", "blue", "Users", context)
+                + metric("签到人次", data.present(), "已完成签到", "violet", "UserRoundCheck", context)
+                + metric("到场率", rate(data.endedAttendance(), data.endedBookings()), "仅统计已结束活动", "amber", "ChartPie", context);
         StringBuilder rank = new StringBuilder();
         int i = 0;
-        for (Event e : events.values().stream().sorted(Comparator.comparingInt((Event v) -> v.booked).reversed())
-                .limit(5).toList()) {
-            var p = e.info;
+        for (var p : data.ranking()) {
             rank.append("<tr><td class='rank'>").append(++i).append("</td><td><a href='")
                     .append(context).append("/app/detail?activityId=").append(p.id()).append("'>")
                     .append(escape(p.title())).append("</a></td><td>").append(escape(p.category()))
-                    .append("</td><td>").append(e.booked).append("</td><td>").append(e.present)
-                    .append("</td><td>").append(now.isBefore(p.end()) ? "未结束" : rate(e.present, e.booked))
+                    .append("</td><td>").append(p.booked()).append("</td><td>").append(p.present())
+                    .append("</td><td>").append(p.ended() ? rate(p.present(), p.booked()) : "未结束")
                     .append("</td></tr>");
         }
         if (rank.isEmpty()) rank.append("<tr><td colspan='6'>暂无已发布活动</td></tr>");
@@ -84,7 +46,8 @@ final class DashboardView {
                     <table><thead><tr><th>排名</th><th>活动名称</th><th>分类</th><th>报名人次</th>
                     <th>签到人次</th><th>到场率</th></tr></thead><tbody>%s</tbody></table>
                 </div></section>
-                """.formatted(cards, trend(start, bookings, arrivals), donut(categories, events.size()), rank);
+                """.formatted(cards, trend(data.firstDay(), data.bookings(), data.arrivals()),
+                        donut(data.categories(), data.total()), rank);
     }
 
     private static String metric(String name, Object value, String hint, String color, String icon, String context) {
@@ -97,12 +60,6 @@ final class DashboardView {
 
     private static String rate(int present, int total) {
         return total == 0 ? "—" : String.format(Locale.ROOT, "%.1f%%", present * 100.0 / total);
-    }
-
-    private static void addDay(int[] series, LocalDate start, LocalDate day, int count) {
-        if (day == null) return;
-        long index = day.toEpochDay() - start.toEpochDay();
-        if (index >= 0 && index < series.length) series[(int) index] += count;
     }
 
     private static String trend(LocalDate start, int[] bookings, int[] arrivals) {

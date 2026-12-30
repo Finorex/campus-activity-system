@@ -225,7 +225,7 @@ progress::-webkit-progress-value { background: #07865e; border-radius: 8px; }
     .sidebottom { order: -1; margin-left: auto; }
     .side > .logo { order: -2; }
     .side > a:not(.logo), .sidebottom a { padding: 9px 6px; font-size: 13px; }
-    .side > a:not(.logo) { flex: 1; justify-content: center; }
+    .side > a:not(.logo) { flex: 1 1 28%; justify-content: center; }
     .side > a:not(.logo) svg { display: none; }
     .topbar { height: 50px; padding-inline: 16px; }
     .side { border-bottom: 1px solid var(--edge); }

@@ -1,4 +1,4 @@
-package edu.campus.activity;
+package edu.campus.activity.view;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -8,14 +8,14 @@ import java.time.format.DateTimeFormatter;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-import static edu.campus.activity.CampusStore.*;
+import static edu.campus.activity.model.Campus.*;
 
-final class RosterExport {
+public final class RosterExport {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private RosterExport() {}
 
-    static void write(Roster roster, OutputStream output) throws IOException {
+    public static void write(Roster roster, OutputStream output) throws IOException {
         try (var zip = new ZipOutputStream(output, StandardCharsets.UTF_8)) {
             part(zip, "[Content_Types].xml", """
                     <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

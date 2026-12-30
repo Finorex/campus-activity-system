@@ -1,5 +1,9 @@
 package edu.campus.activity;
 
+import edu.campus.activity.service.CampusService;
+import edu.campus.activity.model.Geofence;
+import edu.campus.activity.security.Passwords;
+
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Clock;
@@ -11,14 +15,14 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import static edu.campus.activity.CampusStore.*;
-import static edu.campus.activity.CampusStore.CheckInResult.*;
+import static edu.campus.activity.model.Campus.*;
+import static edu.campus.activity.model.Campus.CheckInResult.*;
 
 public final class CheckInCheck {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
-    private static CampusStore at(Path data, LocalDateTime now) throws Exception {
-        return new CampusStore(data, Clock.fixed(now.atZone(ZONE).toInstant(), ZONE));
+    private static CampusService at(Path data, LocalDateTime now) throws Exception {
+        return new CampusService(data, Clock.fixed(now.atZone(ZONE).toInstant(), ZONE));
     }
 
     private static void expect(Object expected, Object actual) {
@@ -41,7 +45,7 @@ public final class CheckInCheck {
 
     public static void main(String[] args) throws Exception {
         Path data = Path.of(args[0]);
-        CampusStore setup = at(data, LocalDateTime.of(2026, 1, 1, 9, 0));
+        CampusService setup = at(data, LocalDateTime.of(2026, 1, 1, 9, 0));
         String password = Passwords.token();
         setup.seedDemo(password);
         long owner = setup.authenticate("demo-organizer", password).id();
@@ -56,7 +60,7 @@ public final class CheckInCheck {
         expect(BookingResult.SUCCESS, setup.register(id, cancelled));
         expect(BookingResult.SUCCESS, setup.cancel(id, cancelled));
         expect(OUTSIDE_EVENT, at(data, start.minusSeconds(1)).openCheckIn(id, owner));
-        CampusStore live = at(data, start);
+        CampusService live = at(data, start);
         expect(SUCCESS, live.openCheckIn(id, owner));
         Roster first = live.roster(owner, id);
         expect(start.plusMinutes(5), first.expiresAt());
@@ -65,7 +69,7 @@ public final class CheckInCheck {
         count(data, 0);
         System.out.println("PASS: start boundary, cancellation and exact expiry, database rows = 0.");
 
-        CampusStore last = at(data, end.minusSeconds(1));
+        CampusService last = at(data, end.minusSeconds(1));
         expect(SUCCESS, last.openCheckIn(id, owner));
         Roster renewed = last.roster(owner, id);
         expect(end, renewed.expiresAt());
@@ -82,7 +86,7 @@ public final class CheckInCheck {
         } finally {
             pool.shutdownNow();
         }
-        CampusStore closed = at(data, end);
+        CampusService closed = at(data, end);
         expect(OUTSIDE_EVENT, closed.openCheckIn(id, owner));
         expect(OUTSIDE_EVENT, closed.checkIn(id, student, renewed.code(), null));
         expect(end.minusSeconds(1), closed.roster(owner, id).attendees().get(0).checkedInAt());

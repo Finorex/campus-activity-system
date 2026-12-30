@@ -14,7 +14,7 @@ $run = Join-Path $project ('target/baseline/' + [guid]::NewGuid().ToString('N'))
 $data = Join-Path $run 'data'
 $out = (New-Item -Path (Join-Path $run 'results') -ItemType Directory -Force).FullName
 $classes = Join-Path $run 'classes'
-$source = Join-Path $project 'src/main/java/edu/campus/activity'
+$source = Join-Path $project 'src/main/java'
 $classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
 $demoPassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
 $code = [Security.Cryptography.RandomNumberGenerator]::GetInt32(1000000).ToString('D6')
@@ -113,11 +113,9 @@ function Test-FenceRules {
 }
 
 Write-Host "Output: $out"
-$javaSources = @((Join-Path $source 'CampusStore.java'), (Join-Path $source 'EnrollmentService.java'),
-    (Join-Path $source 'Passwords.java'), (Join-Path $source 'Geofence.java'),
-    (Join-Path $project 'tests/GeofenceExperiment.java'), (Join-Path $project 'tests/BaselineData.java'),
+$javaSources = @((Join-Path $project 'tests/GeofenceExperiment.java'), (Join-Path $project 'tests/BaselineData.java'),
     (Join-Path $project 'tests/RegistrationLoad.java'))
-& javac --release 17 -encoding UTF-8 -cp $classpath -d $classes @javaSources
+& javac --release 17 -encoding UTF-8 -cp $classpath -sourcepath $source -d $classes @javaSources
 if ($LASTEXITCODE -ne 0) { throw 'Baseline compilation failed.' }
 Invoke-BaselineJava GeofenceExperiment @($out)
 Invoke-BaselineJava BaselineData @('prepare', $data, $out, $MaxStudents)

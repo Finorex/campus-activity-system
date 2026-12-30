@@ -1,0 +1,12 @@
+activity,scenario,expected,http,matched
+401,center,200,200,True
+402,inside,200,200,True
+403,same-point-poor-fix,409,409,True
+404,inside-near-edge,409,409,True
+405,on-edge,409,409,True
+406,outside-near-edge,409,409,True
+407,outside,403,403,True
+408,touch-from-inside,409,409,True
+409,touch-from-outside,409,409,True
+410,missing-fix,400,400,True
+411,invalid-accuracy,400,400,True

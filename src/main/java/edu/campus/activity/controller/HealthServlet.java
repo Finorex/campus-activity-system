@@ -1,4 +1,4 @@
-package edu.campus.activity;
+package edu.campus.activity.controller;
 
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;

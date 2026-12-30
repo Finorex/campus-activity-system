@@ -1,4 +1,11 @@
-package edu.campus.activity;
+package edu.campus.activity.controller;
+
+import edu.campus.activity.service.CampusService;
+import edu.campus.activity.service.ExperimentService;
+import edu.campus.activity.service.EnrollmentService;
+import edu.campus.activity.security.Passwords;
+import edu.campus.activity.view.Pages;
+import edu.campus.activity.view.RosterExport;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
@@ -18,11 +25,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
 
-import static edu.campus.activity.CampusStore.*;
+import static edu.campus.activity.model.Campus.*;
+import edu.campus.activity.model.Geofence;
 
 public final class ActivityServlet extends HttpServlet {
     private static final Clock CAMPUS_TIME = Clock.system(ZoneId.of("Asia/Shanghai"));
-    private transient CampusStore store;
+    private transient CampusService service;
+    private final ExperimentService experiments = new ExperimentService();
 
     @Override
     public void init() throws ServletException {
@@ -31,17 +40,17 @@ public final class ActivityServlet extends HttpServlet {
                 ? Path.of(System.getProperty("catalina.base", "."), "data", "campus-activity")
                 : Path.of(configured);
         try {
-            store = new CampusStore(directory, CAMPUS_TIME);
-            store.seedDemo(System.getenv("CAMPUS_DEMO_PASSWORD"));
+            service = new CampusService(directory, CAMPUS_TIME);
+            service.seedDemo(System.getenv("CAMPUS_DEMO_PASSWORD"));
         } catch (IOException | SQLException | IllegalArgumentException failure) {
-            if (store != null) store.close();
+            if (service != null) service.close();
             throw new ServletException("Could not initialize campus activity data", failure);
         }
     }
 
     @Override
     public void destroy() {
-        if (store != null) store.close();
+        if (service != null) service.close();
     }
 
     @Override
@@ -63,7 +72,7 @@ public final class ActivityServlet extends HttpServlet {
                 "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
         try {
             User loggedIn = currentUser(request);
-            if (loggedIn != null && !store.active(loggedIn)) {
+            if (loggedIn != null && !service.active(loggedIn)) {
                 request.getSession().invalidate();
                 throw new Problem(401, "账号状态已改变，请重新登录。", "/login");
             }
@@ -84,6 +93,11 @@ public final class ActivityServlet extends HttpServlet {
         Pages pages = pages(request);
         LocalDateTime now = LocalDateTime.now(CAMPUS_TIME);
         String route = route(request);
+        if (route.equals("/api/geofence")) {
+            require(user, Role.ADMIN);
+            simulate(request, response);
+            return;
+        }
         if (route.equals("/export")) {
             Roster roster = ownedRoster(request, user);
             response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -93,9 +107,21 @@ public final class ActivityServlet extends HttpServlet {
         }
         long student = user != null && user.role() == Role.STUDENT ? user.id() : 0;
         String content = switch (route) {
-            case "/home" -> pages.home(store.catalog(student), now);
+            case "/experiments" -> {
+                require(user, Role.ADMIN);
+                String tab = filter(request, "tab", 16);
+                if (tab.isBlank()) tab = "fence";
+                if (!java.util.Set.of("fence", "load", "access").contains(tab))
+                    throw new Problem(404, "未找到该实验。", "/experiments");
+                try {
+                    yield pages.experiments(experiments.report(), tab);
+                } catch (IOException | IllegalArgumentException invalid) {
+                    throw new Problem(503, "实验归档缺失或格式错误，请检查部署包。", "/admin");
+                }
+            }
+            case "/home" -> pages.home(service.popular(student, now), now);
             case "/detail" -> {
-                Activity activity = store.published(student, positiveNumber(request.getParameter("activityId")));
+                Activity activity = service.published(student, positiveNumber(request.getParameter("activityId")));
                 if (activity == null) throw new Problem(404, "找不到已发布的活动。", "/");
                 yield pages.detail(activity, now);
             }
@@ -110,32 +136,32 @@ public final class ActivityServlet extends HttpServlet {
                 }
                 if (day.getYear() < 1 || day.getYear() > 9999)
                     throw new Problem(400, "日期无效。", "/calendar");
-                yield pages.calendar(store.registrations(student), now, day);
+                yield pages.calendar(service.calendar(student, now, day), now, day);
             }
             case "/dashboard" -> {
                 if (user == null || user.role() != Role.ORGANIZER) require(user, Role.ADMIN);
-                yield pages.dashboard(store.participation(user), now);
+                yield pages.dashboard(service.dashboard(user, now));
             }
             case "/" -> {
                 String search = filter(request, "q", 100);
                 String category = filter(request, "category", 20);
-                yield pages.catalog(store.catalog(student, search, category), now, store.categories(), search, category);
+                yield pages.catalog(service.catalog(student, search, category), now, service.categories(), search, category);
             }
             case "/login" -> pages.login(studentLanding(request));
-            case "/organizer" -> pages.organizer(store.organized(require(user, Role.ORGANIZER).id()), store.categories());
+            case "/organizer" -> pages.organizer(service.organized(require(user, Role.ORGANIZER).id()), service.categories());
             case "/admin" -> {
                 require(user, Role.ADMIN);
-                yield pages.admin(store.pending());
+                yield pages.admin(service.pending());
             }
             case "/management" -> {
                 require(user, Role.ADMIN);
-                yield pages.management(store.accounts(), store.categories());
+                yield pages.management(service.accounts(), service.categories());
             }
             case "/activities" -> {
                 require(user, Role.ADMIN);
-                yield pages.activities(store.allActivities(), now);
+                yield pages.activities(service.allActivities(), now);
             }
-            case "/registrations" -> pages.registrations(store.registrations(require(user, Role.STUDENT).id()), now);
+            case "/registrations" -> pages.registrations(service.registrations(require(user, Role.STUDENT).id()), now);
             case "/roster" -> pages.roster(ownedRoster(request, user), now);
             case "/logout", "/submit", "/review", "/register", "/cancel", "/open-checkin", "/check-in",
                     "/join", "/leave", "/rate", "/account", "/category", "/edit" -> {
@@ -147,9 +173,23 @@ public final class ActivityServlet extends HttpServlet {
         html(response, content);
     }
 
+    private void simulate(HttpServletRequest request, HttpServletResponse response) throws IOException, Problem {
+        try {
+            int radius = Integer.parseInt(filter(request, "radius", 4));
+            double distance = Double.parseDouble(filter(request, "distance", 16));
+            double accuracy = Double.parseDouble(filter(request, "accuracy", 16));
+            var result = experiments.simulate(radius, distance, accuracy);
+            if (result == Geofence.Decision.NO_FIX) throw new NumberFormatException();
+            response.setContentType("application/json");
+            response.getWriter().write("{\"decision\":\"" + result.name() + "\"}");
+        } catch (NumberFormatException invalid) {
+            throw new Problem(400, "模拟参数无效。", "/experiments");
+        }
+    }
+
     private Roster ownedRoster(HttpServletRequest request, User user) throws SQLException, Problem {
         long owner = require(user, Role.ORGANIZER).id();
-        Roster roster = store.roster(owner, positiveNumber(request.getParameter("activityId")));
+        Roster roster = service.roster(owner, positiveNumber(request.getParameter("activityId")));
         if (roster == null) throw new Problem(404, "未找到你管理的活动。", "/organizer");
         return roster;
     }
@@ -182,7 +222,7 @@ public final class ActivityServlet extends HttpServlet {
                     throw new Problem(400, "请填写有效的账号和密码。", "/login");
                 }
                 String destination = studentLanding(request);
-                User signedIn = store.authenticate(username, password);
+                User signedIn = service.authenticate(username, password);
                 if (signedIn == null) throw new Problem(401, "账号或密码不正确。", "/login");
                 request.changeSessionId();
                 HttpSession session = request.getSession();
@@ -208,7 +248,10 @@ public final class ActivityServlet extends HttpServlet {
                 Content content = new Content(host.isBlank() ? user.name() : host, cover,
                         Character.digit(cover.charAt(6), 10), filter(request, "agenda", 1200),
                         filter(request, "notes", 500));
-                if (!store.submit(organizer, draft(request), content))
+                var result = service.submit(organizer, draft(request), content);
+                if (result == CampusService.Submission.INVALID_TIME)
+                    throw new Problem(400, "请检查报名和举办时段。报名须在活动开始前截止，且截止时间尚未到达。", "/organizer");
+                if (result == CampusService.Submission.CATEGORY_UNAVAILABLE)
                     throw new Problem(400, "请选择有效的活动分类。", "/organizer");
                 redirect(request, response, "/organizer", "活动已提交，等待管理员审核。");
             }
@@ -220,7 +263,7 @@ public final class ActivityServlet extends HttpServlet {
                     case "reject" -> Status.REJECTED;
                     default -> throw new Problem(400, "请选择通过或驳回。", "/admin");
                 };
-                if (!store.review(positiveNumber(request.getParameter("activityId")), reviewer, status)) {
+                if (!service.review(positiveNumber(request.getParameter("activityId")), reviewer, status)) {
                     throw new Problem(409, "该活动已审核或无法找到，请刷新待审核列表。", "/admin");
                 }
                 redirect(request, response, "/admin", "审核结果已保存。");
@@ -232,12 +275,12 @@ public final class ActivityServlet extends HttpServlet {
                 boolean enable = operation.equals("enable");
                 boolean changed;
                 if (route.equals("/category") && operation.equals("add")) {
-                    changed = store.addCategory(field(request, "category", 20, back));
+                    changed = service.addCategory(field(request, "category", 20, back));
                 } else {
                     if (!enable && !operation.equals("disable")) throw new Problem(400, "请选择启用或停用。", back);
                     changed = route.equals("/account")
-                            ? store.setAccount(positiveNumber(request.getParameter("userId")), enable)
-                            : store.setCategory(field(request, "category", 20, back), enable);
+                            ? service.setAccount(positiveNumber(request.getParameter("userId")), enable)
+                            : service.setCategory(field(request, "category", 20, back), enable);
                 }
                 if (!changed) throw new Problem(409, "名称已存在、状态未改变或目标不可修改。", back);
                 redirect(request, response, back, "管理设置已更新。");
@@ -245,7 +288,7 @@ public final class ActivityServlet extends HttpServlet {
             case "/edit" -> {
                 require(user, Role.ADMIN);
                 String back = "/activities";
-                if (!store.editActivity(positiveNumber(request.getParameter("activityId")),
+                if (!service.editActivity(positiveNumber(request.getParameter("activityId")),
                         field(request, "title", 100, back), field(request, "description", 1500, back)))
                     throw new Problem(409, "仅可修改尚未开始且未驳回的活动。", back);
                 redirect(request, response, back, "活动信息已更新。");
@@ -255,7 +298,7 @@ public final class ActivityServlet extends HttpServlet {
                 String back = "/registrations";
                 String stars = field(request, "stars", 1, back);
                 if (!stars.matches("[1-5]")) throw new Problem(400, "请选择 1 至 5 星。", back);
-                switch (store.rate(positiveNumber(request.getParameter("activityId")), student,
+                switch (service.rate(positiveNumber(request.getParameter("activityId")), student,
                         Integer.parseInt(stars), field(request, "comment", 500, back))) {
                     case SUCCESS -> redirect(request, response, back, "评价已提交。");
                     case MISSING -> throw new Problem(404, "找不到此活动。", back);
@@ -275,7 +318,7 @@ public final class ActivityServlet extends HttpServlet {
                     case "/leave" -> EnrollmentService.Action.LEAVE;
                     default -> throw new IllegalStateException(route);
                 };
-                BookingResult result = store.changeEnrollment(activity, student, action);
+                BookingResult result = service.changeEnrollment(activity, student, action);
                 switch (result) {
                     case SUCCESS -> redirect(request, response, "/registrations", switch (action) {
                         case REGISTER -> "报名成功。";
@@ -304,8 +347,8 @@ public final class ActivityServlet extends HttpServlet {
                 if (!opening && (code == null || !code.matches("[0-9]{6}"))) {
                     throw new Problem(400, "请输入六位数字签到码。", back);
                 }
-                CheckInResult result = opening ? store.openCheckIn(activity, actor)
-                        : store.checkIn(activity, actor, code, locationFix(request));
+                CheckInResult result = opening ? service.openCheckIn(activity, actor)
+                        : service.checkIn(activity, actor, code, locationFix(request));
                 switch (result) {
                     case SUCCESS -> redirect(request, response, back, opening ? "签到码已生成。" : "签到成功。");
                     case MISSING -> throw new Problem(404, "找不到可签到的活动。", opening ? "/organizer" : "/");
@@ -336,10 +379,6 @@ public final class ActivityServlet extends HttpServlet {
             LocalDateTime registrationEnd = LocalDateTime.parse(field(request, "registrationEnd", 16, path));
             LocalDateTime eventStart = LocalDateTime.parse(field(request, "eventStart", 16, path));
             LocalDateTime eventEnd = LocalDateTime.parse(field(request, "eventEnd", 16, path));
-            if (!registrationStart.isBefore(registrationEnd) || registrationEnd.isAfter(eventStart)
-                    || !eventStart.isBefore(eventEnd) || !registrationEnd.isAfter(LocalDateTime.now(CAMPUS_TIME))) {
-                throw new Problem(400, "请检查报名和举办时段。报名须在活动开始前截止，且截止时间尚未到达。", path);
-            }
             return new Draft(title, category, location, description, registrationStart, registrationEnd,
                     eventStart, eventEnd, (int) capacity, activityFence(request));
         } catch (DateTimeParseException invalid) {
