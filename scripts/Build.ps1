@@ -48,6 +48,11 @@ try {
     & $javac --release 17 -encoding UTF-8 -classpath $classpath -d $classes @sources
     if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed.' }
     Copy-Item -LiteralPath (Join-Path $project 'src/main/resources/db') -Destination $classes -Recurse
+    $archive = New-Item -ItemType Directory -Path (Join-Path $classes 'experiments')
+    foreach ($sample in 'integration/geofence.csv','integration/permissions.csv','integration/state.csv',
+            'v0.5.0/before.csv','v0.5.0/after.csv') {
+        Copy-Item -LiteralPath (Join-Path $project "docs/experiments/$sample") -Destination $archive.FullName
+    }
     New-Item -ItemType Directory -Path $lib | Out-Null
     Copy-Item -LiteralPath $H2Jar -Destination (Join-Path $lib 'h2-2.4.240.jar')
 

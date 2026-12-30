@@ -1,5 +1,9 @@
 package edu.campus.activity;
 
+import edu.campus.activity.service.CampusService;
+import edu.campus.activity.model.Geofence;
+import edu.campus.activity.security.Passwords;
+
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -12,15 +16,15 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import static edu.campus.activity.CampusStore.*;
-import static edu.campus.activity.CampusStore.BookingResult.*;
-import static edu.campus.activity.EnrollmentService.Action.*;
+import static edu.campus.activity.model.Campus.*;
+import static edu.campus.activity.model.Campus.BookingResult.*;
+import static edu.campus.activity.service.EnrollmentService.Action.*;
 
 // Uses a fresh test database and a fixed clock so boundary cases take no wall-clock waiting.
 public final class EnrollmentCheck {
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 1, 9, 0);
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
-    private final CampusStore store;
+    private final CampusService store;
     private final long owner;
     private final long admin;
 
@@ -31,8 +35,8 @@ public final class EnrollmentCheck {
         admin = id(Role.ADMIN);
     }
 
-    private static CampusStore at(Path data, LocalDateTime time) throws Exception {
-        return new CampusStore(data, Clock.fixed(time.atZone(ZONE).toInstant(), ZONE));
+    private static CampusService at(Path data, LocalDateTime time) throws Exception {
+        return new CampusService(data, Clock.fixed(time.atZone(ZONE).toInstant(), ZONE));
     }
 
     private long id(Role role) throws Exception {
@@ -133,13 +137,13 @@ public final class EnrollmentCheck {
         long rated = event("评价场", 38, 39, 3);
         expect(SUCCESS, store.register(rated, a));
         expect(SUCCESS, store.register(rated, b));
-        CampusStore live = at(data, NOW.plusHours(38));
+        CampusService live = at(data, NOW.plusHours(38));
         expect(CheckInResult.SUCCESS, live.openCheckIn(rated, owner));
         String code = live.roster(owner, rated).code();
         expect(CheckInResult.SUCCESS, live.checkIn(rated, a, code, null));
         expect(CheckInResult.SUCCESS, live.checkIn(rated, b, code, null));
         expect(FeedbackResult.TOO_EARLY, live.rate(rated, a, 5, "提前"));
-        CampusStore ended = at(data, NOW.plusHours(39));
+        CampusService ended = at(data, NOW.plusHours(39));
         expect(FeedbackResult.ABSENT, ended.rate(rated, c, 5, "未签到"));
         expect(FeedbackResult.INVALID, ended.rate(rated, a, 6, "超出范围"));
         expect(FeedbackResult.INVALID, ended.rate(rated, a, 3, "  "));
@@ -181,10 +185,14 @@ public final class EnrollmentCheck {
         EnrollmentCheck test = new EnrollmentCheck(data);
         try (var db = CheckInCheck.connect(data)) {
             for (int i = 0; i < 2; i++) {
-                update(db, """
+                try (var insert = db.prepareStatement("""
                         INSERT INTO campus_users(username, display_name, role, password_hash)
                         SELECT ?, ?, 'STUDENT', password_hash FROM campus_users WHERE role='STUDENT' FETCH FIRST ROW ONLY
-                        """, "queue-" + i, "候补测试" + i);
+                        """)) {
+                    insert.setString(1, "queue-" + i);
+                    insert.setString(2, "候补测试" + i);
+                    insert.executeUpdate();
+                }
             }
             test.exercise(data);
         }

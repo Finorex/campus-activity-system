@@ -1,5 +1,7 @@
 package edu.campus.activity;
 
+import edu.campus.activity.service.CampusService;
+
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -116,7 +118,7 @@ public final class BaselineData {
         boolean setup = args[0].equals("prepare");
         if (setup) {
             if (Files.exists(data.resolve("campus.mv.db"))) throw new IllegalStateException("Use a fresh database");
-            new CampusStore(data, TIME).seedDemo(System.getenv("BASELINE_PASSWORD"));
+            new CampusService(data, TIME).seedDemo(System.getenv("BASELINE_PASSWORD"));
         }
         String url = "jdbc:h2:file:" + data.resolve("campus").toString().replace('\\', '/') + ";IFEXISTS=TRUE";
         try (Connection db = DriverManager.getConnection(url, "campus", "")) {

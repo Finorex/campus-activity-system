@@ -3,6 +3,7 @@ param([Parameter(Mandatory)] [string]$TomcatHome, [string]$H2Jar)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
+& (Join-Path $project 'tests/Test-Layers.ps1')
 $tomcat = (Resolve-Path -LiteralPath $TomcatHome).Path
 if ($H2Jar) { $H2Jar = (Resolve-Path -LiteralPath $H2Jar).Path }
 $data = Join-Path $project ('target/release-check/' + [guid]::NewGuid().ToString('N'))
@@ -32,12 +33,10 @@ function Read-CheckInCode($Page) {
 }
 
 $classes = Join-Path $data 'test-classes'
-$source = Join-Path $project 'src/main/java/edu/campus/activity'
+$source = Join-Path $project 'src/main/java'
 if (!$H2Jar) { $H2Jar = Join-Path $project 'target/dependencies/h2-2.4.240.jar' }
 $classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
-& javac --release 17 -encoding UTF-8 -cp $classpath -d $classes (Join-Path $source 'CampusStore.java') `
-    (Join-Path $source 'EnrollmentService.java') (Join-Path $source 'Passwords.java') (Join-Path $source 'Geofence.java') `
-    (Join-Path $project 'tests/CheckInCheck.java') (Join-Path $project 'tests/EnrollmentCheck.java')
+& javac --release 17 -encoding UTF-8 -cp $classpath -sourcepath $source -d $classes (Join-Path $project 'tests/CheckInCheck.java') (Join-Path $project 'tests/EnrollmentCheck.java')
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the release tests.' }
 
 $server = $null
@@ -53,6 +52,31 @@ try {
     $student = Open-Account 'demo-student' '演示学生一'
     $otherStudent = Open-Account 'demo-student2' '演示学生二'
     Assert-Page (Get-Page '/admin' $student) 403 '无权'
+
+    $simulation = '/api/geofence?radius=100&distance=60&accuracy='
+    foreach ($path in '/experiments', ($simulation + '20.3')) {
+        Assert-Page (Get-Page $path $guest) 401 '请先登录'
+        Assert-Page (Get-Page $path $student) 403 '无权'
+        Assert-Page (Get-Page $path $organizer) 403 '无权'
+    }
+    $lab = Get-Page '/experiments' $admin
+    Assert-Page $lab 200 '电子围栏模拟器'
+    Assert-Page $lab 200 '5 / 11'
+    Assert-Page $lab 200 '11 / 11'
+    if ($lab.Headers['Cache-Control'] -notcontains 'no-store') { throw 'Expected private no-store page.' }
+    Assert-Page (Get-Page '/experiments?tab=access' $admin) 200 '9 / 9'
+    $load = Get-Page '/experiments?tab=load' $admin
+    Assert-Page $load 200 '186.625 / 208.522 / 203.461'
+    Assert-Page $load 200 '1834.004 / 1775.53 / 1660.448'
+    Assert-Page (Get-Page '/experiments?tab=unknown' $admin) 404 '未找到该实验'
+    Assert-Page (Get-Page ($simulation + '20.3') $admin) 200 '"ALLOW"'
+    Assert-Page (Get-Page ($simulation + '40') $admin) 200 '"RETRY"'
+    Assert-Page (Get-Page ($simulation + '67.3') $admin) 200 '"RETRY"'
+    Assert-Page (Get-Page '/api/geofence?radius=100&distance=180&accuracy=16.4' $admin) 200 '"OUTSIDE"'
+    foreach ($bad in '0','NaN','-1','Infinity','') {
+        Assert-Page (Get-Page ($simulation + $bad) $admin) 400 '模拟参数无效'
+    }
+    Write-Host 'PASS: admin-only experiment center, archived metrics, cache controls and simulation decisions.'
 
     $zone = [TimeZoneInfo]::FindSystemTimeZoneById('Asia/Shanghai')
     $now = [TimeZoneInfo]::ConvertTimeFromUtc([datetime]::UtcNow, $zone)

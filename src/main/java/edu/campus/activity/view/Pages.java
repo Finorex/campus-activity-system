@@ -1,4 +1,4 @@
-package edu.campus.activity;
+package edu.campus.activity.view;
 
 import java.time.LocalDateTime;
 import java.time.LocalDate;
@@ -7,9 +7,10 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 
-import static edu.campus.activity.CampusStore.*;
+import static edu.campus.activity.model.Campus.*;
+import edu.campus.activity.model.Geofence;
 
-final class Pages {
+public final class Pages {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter PRECISE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
@@ -18,7 +19,7 @@ final class Pages {
     private final String csrf;
     private final String message;
 
-    Pages(String context, User user, String csrf, String message) {
+    public Pages(String context, User user, String csrf, String message) {
         this.context = escape(context);
         this.user = user;
         this.csrf = escape(csrf);
@@ -31,7 +32,7 @@ final class Pages {
                 + context + "/assets/icons.svg#" + name + "'></use></svg>";
     }
 
-    String home(List<Activity> activities, LocalDateTime now) {
+    public String home(List<Activity> popular, LocalDateTime now) {
         String hero = """
                 <section class="hero" aria-label="校园风景轮播">
                     <img class="photo0 shown" alt="" src="%1$s/assets/campus3.jpg">
@@ -66,9 +67,6 @@ final class Pages {
                     <div class="caption">%3$s<span>中心草坪</span></div>
                 </section>
                 """.formatted(context, icon("Pause"), icon("MapPin"));
-        var popular = activities.stream().filter(a -> now.isBefore(a.details().registrationEnd())
-                && !now.isBefore(a.details().registrationStart()))
-                .sorted(Comparator.comparingInt(Activity::registered).reversed()).limit(3).toList();
         String heading = "<div class='section inline'><h2>热门活动</h2><a class='more' href='" + context
                 + "/app/'>查看全部" + icon("ArrowRight") + "</a></div>";
         return page("首页", hero + heading + events(popular, now, "暂无开放报名的活动，可在活动大厅查看其他活动。"));
@@ -165,7 +163,7 @@ final class Pages {
         return html.toString();
     }
 
-    String detail(Activity a, LocalDateTime now) {
+    public String detail(Activity a, LocalDateTime now) {
         Draft d = a.details();
         String rule = d.fence() == null ? "现场签到码" : "签到码 + 定位 · 半径 " + d.fence().radius() + " 米";
         int spot = a.content().spot();
@@ -194,22 +192,10 @@ final class Pages {
                 studentActions(a, now), photo));
     }
 
-    String calendar(List<Activity> activities, LocalDateTime now, LocalDate selected) {
+    public String calendar(java.util.Map<LocalDate, List<Activity>> dates, LocalDateTime now, LocalDate selected) {
         var first = selected.withDayOfMonth(1);
         var start = first.minusDays(first.getDayOfWeek().getValue() - 1);
         var next = first.plusMonths(1);
-        var dates = new java.util.HashMap<LocalDate, List<Activity>>();
-        for (Activity a : activities.stream().sorted(Comparator.comparing(x -> x.details().eventStart())).toList()) {
-            boolean registered = a.enrollment() == Enrollment.REGISTERED;
-            boolean waiting = a.queue() == QueueState.WAITING && now.isBefore(a.details().registrationEnd());
-            if (!registered && !waiting) continue;
-            var day = a.details().eventStart().toLocalDate();
-            if (day.isBefore(start)) day = start;
-            while (day.isBefore(next.plusDays(6)) && day.atStartOfDay().isBefore(a.details().eventEnd())) {
-                dates.computeIfAbsent(day, key -> new java.util.ArrayList<>()).add(a);
-                day = day.plusDays(1);
-            }
-        }
         StringBuilder html = new StringBuilder("""
                 <div class="ct inline"><h2>个人活动日历</h2>
                 <div class="right legend"><span><b class="dot-green"></b>已报名</span>
@@ -262,7 +248,7 @@ final class Pages {
                 + day + "'>" + body + "</a>";
     }
 
-    String catalog(List<Activity> activities, LocalDateTime now, List<Category> categories,
+    public String catalog(List<Activity> activities, LocalDateTime now, List<Category> categories,
                    String search, String category) {
         StringBuilder options = new StringBuilder();
         for (Category item : categories) {
@@ -279,7 +265,7 @@ final class Pages {
         return page("活动大厅", filters + events(activities, now, "没有符合条件的活动，请调整筛选条件。"));
     }
 
-    String login(String destination) {
+    public String login(String destination) {
         String path = destination.equals("/") ? "/login" : "/login?next=" + destination.substring(1)
                 .replace("?", "&amp;");
         return page("登录", form(path, "stack form-panel") + """
@@ -291,7 +277,7 @@ final class Pages {
                 """);
     }
 
-    String organizer(List<Activity> activities, List<Category> available) {
+    public String organizer(List<Activity> activities, List<Category> available) {
         StringBuilder categories = new StringBuilder();
         for (Category category : available) {
             if (category.enabled()) categories.append("<option>").append(escape(category.name())).append("</option>");
@@ -351,7 +337,7 @@ final class Pages {
         return page("活动组织工作台", submission + "<h2 id='submitted'>我提交的活动</h2>" + grid(cards, "暂无提交的活动。"));
     }
 
-    String admin(List<Activity> activities) {
+    public String admin(List<Activity> activities) {
         StringBuilder cards = new StringBuilder();
         for (Activity activity : activities) {
             String actions = form("/review", "actions") + activityField(activity.id())
@@ -362,7 +348,7 @@ final class Pages {
         return page("活动审核工作台", grid(cards, "暂无待审核的活动。"));
     }
 
-    String activities(List<Activity> activities, LocalDateTime now) {
+    public String activities(List<Activity> activities, LocalDateTime now) {
         StringBuilder cards = new StringBuilder();
         for (Activity activity : activities) {
             Draft d = activity.details();
@@ -380,7 +366,7 @@ final class Pages {
         return page("全部活动", grid(cards, "暂无活动。"));
     }
 
-    String management(List<Account> accounts, List<Category> categories) {
+    public String management(List<Account> accounts, List<Category> categories) {
         StringBuilder body = new StringBuilder("<h2>活动分类</h2>")
                 .append(form("/category", "actions"))
                 .append("<label>新分类<input name='category' required maxlength='20'></label>")
@@ -412,7 +398,7 @@ final class Pages {
                 : "<button name='operation' value='enable'>启用</button>";
     }
 
-    String registrations(List<Activity> activities, LocalDateTime now) {
+    public String registrations(List<Activity> activities, LocalDateTime now) {
         StringBuilder cards = new StringBuilder();
         var history = new java.util.ArrayDeque<String>();
         var ordered = activities.stream().sorted(Comparator
@@ -434,7 +420,7 @@ final class Pages {
                 + "<h2>历史活动</h2>" + personalList(String.join("", history), "暂无历史记录。") + "<p>" + link("/", "浏览校园活动") + "</p>");
     }
 
-    String roster(Roster roster, LocalDateTime now) {
+    public String roster(Roster roster, LocalDateTime now) {
         StringBuilder rows = new StringBuilder();
         int present = 0;
         for (Attendee attendee : roster.attendees()) {
@@ -485,7 +471,7 @@ final class Pages {
                 + "<button>" + (valid ? "更换签到码" : "生成签到码") + "</button></form>";
     }
 
-    String problem(String detail, String back) {
+    public String problem(String detail, String back) {
         return page("暂时无法完成", "<p class='notice'>" + escape(detail) + "</p><p>"
                 + link(back, "返回并重试") + "</p>");
     }
@@ -611,8 +597,12 @@ final class Pages {
                 + (symbol.isEmpty() ? "" : icon(symbol)) + name + "</a>";
     }
 
-    String dashboard(List<Participation> rows, LocalDateTime now) {
-        return page("数据概览", DashboardView.render(rows, now, user.role() == Role.ADMIN, context));
+    public String experiments(edu.campus.activity.model.ExperimentReport report, String tab) {
+        return page("实验验证中心", ExperimentView.render(report, tab, context));
+    }
+
+    public String dashboard(edu.campus.activity.model.Dashboard data) {
+        return page("数据概览", DashboardView.render(data, user.role() == Role.ADMIN, context));
     }
 
     private String page(String title, String content) {
@@ -631,7 +621,8 @@ final class Pages {
             if (admin) {
                 menu += nav(title, "全部活动", "/activities", "活动管理", "CalendarDays")
                         + nav(title, "活动审核工作台", "/admin", "活动审核", "ListChecks")
-                        + nav(title, "账号与分类", "/management", "账号与分类", "Shapes");
+                        + nav(title, "账号与分类", "/management", "账号与分类", "Shapes")
+                        + nav(title, "实验验证中心", "/experiments", "实验验证中心", "ShieldCheck");
             } else {
                 menu += nav(title, "活动组织工作台", "/organizer", "组织工作台", "ClipboardList")
                         + nav(title, "签到与报名名单", "/organizer#submitted", "签到与名单", "UserRoundCheck");
@@ -675,9 +666,12 @@ final class Pages {
                     <link rel="stylesheet" href="%2$s/assets/site.css">
                     <script defer src="%2$s/assets/campus.js"></script>
                     <script defer src="%2$s/assets/geofence.js"></script>
+                    %4$s
                 </head>
                 <body>%3$s</body></html>
-                """.formatted(title, context, body);
+                """.formatted(title, context, body, title.equals("实验验证中心")
+                ? "<link rel='stylesheet' href='" + context + "/assets/experiments.css'>"
+                + "<script defer src='" + context + "/assets/experiments.js'></script>" : "");
     }
 
     private String form(String action, String classes) {

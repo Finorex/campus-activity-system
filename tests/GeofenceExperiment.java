@@ -1,5 +1,7 @@
 package edu.campus.activity;
 
+import edu.campus.activity.model.Geofence;
+
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -7,8 +9,8 @@ import java.util.List;
 import java.util.Locale;
 
 import static java.lang.Math.*;
-import edu.campus.activity.Geofence.Decision;
-import static edu.campus.activity.Geofence.Decision.*;
+import edu.campus.activity.model.Geofence.Decision;
+import static edu.campus.activity.model.Geofence.Decision.*;
 
 public final class GeofenceExperiment {
     private record Sample(String name, double lat, double lon, double accuracy, int meters, Decision expected) {}

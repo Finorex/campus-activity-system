@@ -3,7 +3,7 @@
     <display-name>Campus Activity System</display-name>
     <servlet>
         <servlet-name>health</servlet-name>
-        <servlet-class>edu.campus.activity.HealthServlet</servlet-class>
+        <servlet-class>edu.campus.activity.controller.HealthServlet</servlet-class>
         <load-on-startup>1</load-on-startup>
     </servlet>
     <servlet-mapping>
@@ -12,7 +12,7 @@
     </servlet-mapping>
     <servlet>
         <servlet-name>activities</servlet-name>
-        <servlet-class>edu.campus.activity.ActivityServlet</servlet-class>
+        <servlet-class>edu.campus.activity.controller.ActivityServlet</servlet-class>
         <load-on-startup>2</load-on-startup>
     </servlet>
     <servlet-mapping>

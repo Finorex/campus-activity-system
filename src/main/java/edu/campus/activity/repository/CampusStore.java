@@ -1,5 +1,8 @@
-package edu.campus.activity;
+package edu.campus.activity.repository;
 
+import static edu.campus.activity.model.Campus.*;
+import edu.campus.activity.model.Geofence;
+import edu.campus.activity.security.Passwords;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.h2.jdbcx.JdbcDataSource;
 import org.h2.tools.RunScript;
@@ -9,7 +12,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -21,53 +23,8 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
-final class CampusStore implements AutoCloseable {
-    enum Role {
-        STUDENT("学生"), ORGANIZER("活动组织者"), ADMIN("系统管理员");
-        final String label;
-        Role(String label) { this.label = label; }
-    }
-
-    enum Status {
-        PENDING("待审核"), APPROVED("已通过"), REJECTED("已驳回");
-        final String label;
-        Status(String label) { this.label = label; }
-    }
-
-    enum Enrollment {
-        REGISTERED("已报名"), CANCELLED("已取消");
-        final String label;
-        Enrollment(String label) { this.label = label; }
-    }
-
-    enum BookingResult { SUCCESS, MISSING, CLOSED, DUPLICATE, FULL, NOT_REGISTERED,
-                         DISABLED, CONFLICT, AVAILABLE, QUEUED, NOT_WAITING }
-    enum QueueState { WAITING, PROMOTED, CONFLICT, DISABLED }
-    enum FeedbackResult { SUCCESS, INVALID, MISSING, TOO_EARLY, ABSENT, DUPLICATE }
-    record Feedback(int stars, String comment) {}
-    record Category(String name, boolean enabled) {}
-    record Account(long id, String username, String name, Role role, boolean enabled) {}
-
-    record User(long id, String name, Role role, long version) implements java.io.Serializable {}
-    record Draft(String title, String category, String location, String description,
-                 LocalDateTime registrationStart, LocalDateTime registrationEnd,
-                 LocalDateTime eventStart, LocalDateTime eventEnd, int capacity, Geofence fence) {}
-    enum CheckInResult {
-        SUCCESS, MISSING, OUTSIDE_EVENT, NOT_REGISTERED, DUPLICATE, EXPIRED, WRONG_CODE,
-        LOCATION_REQUIRED, OUTSIDE_FENCE, RETRY_LOCATION
-    }
-
-    record Content(String host, String cover, int spot, String agenda, String notes) {}
-    record Activity(long id, Draft details, Status status, int registered, Enrollment enrollment,
-                    LocalDateTime checkedInAt, QueueState queue, int position, int stars, Content content) {}
-    record Attendee(String name, String username, LocalDateTime registeredAt, LocalDateTime checkedInAt) {}
-    record Roster(long id, String title, Status status, LocalDateTime start, LocalDateTime end,
-                  String code, LocalDateTime expiresAt, List<Attendee> attendees, List<Feedback> feedback) {}
-
-    private static final SecureRandom RANDOM = new SecureRandom();
-    static final int CODE_MINUTES = 5;
+public final class CampusStore implements AutoCloseable {
 
     private static final String LIST = """
             SELECT a.*, COALESCE(c.host, u.display_name) AS host, c.cover, c.spot, c.agenda, c.notes,
@@ -90,7 +47,7 @@ final class CampusStore implements AutoCloseable {
     private final JdbcConnectionPool source;
     private final Clock clock;
 
-    CampusStore(Path directory, Clock clock) throws IOException, SQLException {
+    public CampusStore(Path directory, Clock clock) throws IOException, SQLException {
         this.clock = clock;
         Path file = Files.createDirectories(directory).resolve("campus").toAbsolutePath();
         JdbcDataSource config = new JdbcDataSource();
@@ -112,7 +69,7 @@ final class CampusStore implements AutoCloseable {
         source.dispose();
     }
 
-    void seedDemo(String password) throws SQLException {
+    public void seedDemo(String password) throws SQLException {
         if (password == null || password.isBlank()) return;
         if (password.length() < 12 || password.length() > 128) {
             throw new IllegalArgumentException("CAMPUS_DEMO_PASSWORD must contain 12 to 128 characters");
@@ -176,7 +133,7 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    User authenticate(String username, String password) throws SQLException {
+    public User authenticate(String username, String password) throws SQLException {
         try (Connection connection = source.getConnection();
              PreparedStatement query = connection.prepareStatement(
                      "SELECT id, display_name, role, password_hash, session_version FROM campus_users WHERE username = ? AND enabled")) {
@@ -193,7 +150,7 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    boolean active(User user) throws SQLException {
+    public boolean active(User user) throws SQLException {
         try (var db = source.getConnection();
              var query = db.prepareStatement("SELECT 1 FROM campus_users WHERE id=? AND enabled AND session_version=?")) {
             query.setLong(1, user.id());
@@ -202,7 +159,7 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    List<Account> accounts() throws SQLException {
+    public List<Account> accounts() throws SQLException {
         List<Account> accounts = new ArrayList<>();
         try (var db = source.getConnection(); var query = db.createStatement();
              var rows = query.executeQuery("SELECT id, username, display_name, role, enabled FROM campus_users ORDER BY id")) {
@@ -212,14 +169,14 @@ final class CampusStore implements AutoCloseable {
         return accounts;
     }
 
-    boolean setAccount(long id, boolean enabled) throws SQLException {
+    public boolean setAccount(long id, boolean enabled) throws SQLException {
         return transact(db -> update(db, """
                 UPDATE campus_users SET enabled=?, session_version=session_version+1
                 WHERE id=? AND role<>'ADMIN' AND enabled<>?
                 """, enabled, id, enabled) == 1);
     }
 
-    List<Category> categories() throws SQLException {
+    public List<Category> categories() throws SQLException {
         List<Category> result = new ArrayList<>();
         try (var db = source.getConnection(); var query = db.createStatement();
              var rows = query.executeQuery("SELECT name, enabled FROM categories ORDER BY name")) {
@@ -228,7 +185,7 @@ final class CampusStore implements AutoCloseable {
         return result;
     }
 
-    boolean addCategory(String name) throws SQLException {
+    public boolean addCategory(String name) throws SQLException {
         try {
             return transact(db -> update(db, "INSERT INTO categories(name) VALUES (?)", name) == 1);
         } catch (SQLException failure) {
@@ -237,22 +194,22 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    boolean setCategory(String name, boolean enabled) throws SQLException {
+    public boolean setCategory(String name, boolean enabled) throws SQLException {
         return transact(db -> update(db, "UPDATE categories SET enabled=? WHERE name=? AND enabled<>?",
                 enabled, name, enabled) == 1);
     }
 
-    List<Activity> allActivities() throws SQLException {
+    public List<Activity> allActivities() throws SQLException {
         return list(0, "ORDER BY a.id DESC");
     }
 
-    boolean editActivity(long id, String title, String description) throws SQLException {
+    public boolean editActivity(long id, String title, String description) throws SQLException {
         return transact(db -> update(db, """
                 UPDATE activities SET title=?, description=? WHERE id=? AND event_start>? AND status<>'REJECTED'
                 """, title, description, id, now()) == 1);
     }
 
-    FeedbackResult rate(long activity, long student, int stars, String comment) throws SQLException {
+    public FeedbackResult rate(long activity, long student, int stars, String comment) throws SQLException {
         if (stars < 1 || stars > 5 || comment == null || comment.isBlank() || comment.length() > 500)
             return FeedbackResult.INVALID;
         return transact(db -> {
@@ -277,26 +234,23 @@ final class CampusStore implements AutoCloseable {
         });
     }
 
-    List<Activity> catalog(long student) throws SQLException {
+    public List<Activity> catalog(long student) throws SQLException {
         return catalog(student, "", "");
     }
 
-    List<Activity> catalog(long student, String search, String category) throws SQLException {
+    public List<Activity> catalog(long student, String search, String category) throws SQLException {
         return list(student, """
                 WHERE a.status = 'APPROVED' AND LOCATE(LOWER(?), LOWER(a.title)) > 0
                   AND (? = '' OR a.category = ?) ORDER BY a.event_start, a.id
                 """, search, category, category);
     }
 
-    Activity published(long student, long id) throws SQLException {
+    public Activity published(long student, long id) throws SQLException {
         var matches = list(student, "WHERE a.status='APPROVED' AND a.id=?", id);
         return matches.isEmpty() ? null : matches.get(0);
     }
 
-    record Participation(long id, String title, String category, LocalDateTime end,
-                         LocalDate registered, LocalDate attended, int count) {}
-
-    List<Participation> participation(User viewer) throws SQLException {
+    public List<Participation> participation(User viewer) throws SQLException {
         String scope = switch (viewer.role()) {
             case ADMIN -> "";
             case ORGANIZER -> "AND a.organizer_id = ?";
@@ -329,22 +283,22 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    List<Activity> organized(long organizer) throws SQLException {
+    public List<Activity> organized(long organizer) throws SQLException {
         return list(0, "WHERE a.organizer_id = ? ORDER BY a.id DESC", organizer);
     }
 
-    List<Activity> pending() throws SQLException {
+    public List<Activity> pending() throws SQLException {
         return list(0, "WHERE a.status = 'PENDING' ORDER BY a.id");
     }
 
-    List<Activity> registrations(long student) throws SQLException {
+    public List<Activity> registrations(long student) throws SQLException {
         return list(student, """
                 WHERE mine.student_id IS NOT NULL OR q.ticket IS NOT NULL
                 ORDER BY a.event_start DESC, a.id DESC
                 """);
     }
 
-    Roster roster(long organizer, long activity) throws SQLException {
+    public Roster roster(long organizer, long activity) throws SQLException {
         try (Connection connection = source.getConnection();
              PreparedStatement title = connection.prepareStatement(
                      """
@@ -395,11 +349,7 @@ final class CampusStore implements AutoCloseable {
                 """, id, content.host(), content.cover(), content.spot(), content.agenda(), content.notes());
     }
 
-    boolean submit(long organizer, Draft draft) throws SQLException {
-        return submit(organizer, draft, null);
-    }
-
-    boolean submit(long organizer, Draft draft, Content content) throws SQLException {
+    public boolean submit(long organizer, Draft draft, Content content) throws SQLException {
         return transact(connection -> {
             try (var query = connection.prepareStatement("SELECT enabled FROM categories WHERE name=? FOR UPDATE")) {
                 query.setString(1, draft.category());
@@ -413,26 +363,23 @@ final class CampusStore implements AutoCloseable {
         });
     }
 
-    boolean review(long activity, long reviewer, Status decision) throws SQLException {
+    public boolean review(long activity, long reviewer, Status decision) throws SQLException {
         try (Connection connection = source.getConnection()) {
             return review(connection, activity, reviewer, decision);
         }
     }
 
-    BookingResult register(long activity, long student) throws SQLException {
-        return changeEnrollment(activity, student, EnrollmentService.Action.REGISTER);
+    @FunctionalInterface
+    public interface EnrollmentWork {
+        BookingResult run(EnrollmentRepository repository) throws SQLException;
     }
 
-    BookingResult cancel(long activity, long student) throws SQLException {
-        return changeEnrollment(activity, student, EnrollmentService.Action.CANCEL);
+    public BookingResult inEnrollmentTransaction(EnrollmentWork work) throws SQLException {
+        return transact(db -> work.run(new EnrollmentRepository(db)));
     }
 
-    BookingResult changeEnrollment(long activity, long student, EnrollmentService.Action action) throws SQLException {
-        return transact(db -> EnrollmentService.change(db, clock, activity, student, action));
-    }
-
-    private record Event(long owner, LocalDateTime start, LocalDateTime end) {
-        boolean ongoing(LocalDateTime time) {
+    public record Event(long owner, LocalDateTime start, LocalDateTime end) {
+        public boolean ongoing(LocalDateTime time) {
             return !time.isBefore(start) && time.isBefore(end);
         }
     }
@@ -451,7 +398,7 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    private record Window(String code, LocalDateTime expiresAt) {}
+    public record Window(String code, LocalDateTime expiresAt) {}
 
     private static Window window(Connection connection, long activity) throws SQLException {
         try (PreparedStatement query = connection.prepareStatement(
@@ -461,31 +408,6 @@ final class CampusStore implements AutoCloseable {
                 return rows.next() ? new Window(rows.getString(1), rows.getObject(2, LocalDateTime.class)) : null;
             }
         }
-    }
-
-    CheckInResult openCheckIn(long activity, long organizer) throws SQLException {
-        return transact(connection -> {
-            Event event = lockEvent(connection, activity);
-            if (event == null || event.owner() != organizer) return CheckInResult.MISSING;
-            LocalDateTime now = now();
-            if (!event.ongoing(now)) return CheckInResult.OUTSIDE_EVENT;
-            Window previous = window(connection, activity);
-            String code;
-            do {
-                code = String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
-            } while (previous != null && previous.code().equals(code));
-            LocalDateTime expires = now.withNano(0).plusMinutes(CODE_MINUTES);
-            try (PreparedStatement save = connection.prepareStatement("""
-                    MERGE INTO checkin_windows (activity_id, checkin_code, expires_at)
-                    KEY (activity_id) VALUES (?, ?, ?)
-                    """)) {
-                save.setLong(1, activity);
-                save.setString(2, code);
-                save.setObject(3, expires.isAfter(event.end()) ? event.end() : expires);
-                save.executeUpdate();
-            }
-            return CheckInResult.SUCCESS;
-        });
     }
 
     private static Geofence readFence(ResultSet rows) throws SQLException {
@@ -503,25 +425,53 @@ final class CampusStore implements AutoCloseable {
         }
     }
 
-    CheckInResult checkIn(long activity, long student, String code, Geofence.Fix fix) throws SQLException {
-        return transact(connection -> {
-            Event event = lockEvent(connection, activity);
-            if (event == null) return CheckInResult.MISSING;
-            LocalDateTime now = now();
-            if (!event.ongoing(now)) return CheckInResult.OUTSIDE_EVENT;
-            if (enrollment(connection, activity, student) != Enrollment.REGISTERED) return CheckInResult.NOT_REGISTERED;
-            Window current = window(connection, activity);
-            if (current == null || !now.isBefore(current.expiresAt())) return CheckInResult.EXPIRED;
-            if (!current.code().equals(code)) return CheckInResult.WRONG_CODE;
-            Geofence fence = fence(connection, activity);
-            if (fence != null) {
-                switch (fence.decide(fix)) {
-                    case NO_FIX -> { return CheckInResult.LOCATION_REQUIRED; }
-                    case RETRY -> { return CheckInResult.RETRY_LOCATION; }
-                    case OUTSIDE -> { return CheckInResult.OUTSIDE_FENCE; }
-                    case ALLOW -> { } // Only the attendance time is persisted.
-                }
+    @FunctionalInterface
+    public interface CheckInWork {
+        CheckInResult run(CheckInSession db) throws SQLException;
+    }
+
+    public CheckInResult inCheckInTransaction(long activity, CheckInWork work) throws SQLException {
+        return transact(connection -> work.run(new CheckInSession(connection, activity)));
+    }
+
+    public static final class CheckInSession {
+        private final Connection connection;
+        private final long activity;
+
+        private CheckInSession(Connection connection, long activity) {
+            this.connection = connection;
+            this.activity = activity;
+        }
+
+        public Event lock() throws SQLException {
+            return lockEvent(connection, activity);
+        }
+
+        public Window current() throws SQLException {
+            return window(connection, activity);
+        }
+
+        public Enrollment enrollmentOf(long student) throws SQLException {
+            return enrollment(connection, activity, student);
+        }
+
+        public Geofence boundary() throws SQLException {
+            return fence(connection, activity);
+        }
+
+        public void rotate(String code, LocalDateTime expires) throws SQLException {
+            try (PreparedStatement save = connection.prepareStatement("""
+                    MERGE INTO checkin_windows (activity_id, checkin_code, expires_at)
+                    KEY (activity_id) VALUES (?, ?, ?)
+                    """)) {
+                save.setLong(1, activity);
+                save.setString(2, code);
+                save.setObject(3, expires);
+                save.executeUpdate();
             }
+        }
+
+        public boolean recordAttendance(long student, LocalDateTime now) throws SQLException {
             try (PreparedStatement save = connection.prepareStatement("""
                     INSERT INTO attendance (activity_id, student_id, checked_in_at)
                     SELECT ?, ?, ? WHERE NOT EXISTS
@@ -532,9 +482,9 @@ final class CampusStore implements AutoCloseable {
                 save.setObject(3, now);
                 save.setLong(4, activity);
                 save.setLong(5, student);
-                return save.executeUpdate() == 1 ? CheckInResult.SUCCESS : CheckInResult.DUPLICATE;
+                return save.executeUpdate() == 1;
             }
-        });
+        }
     }
 
     static Enrollment enrollment(Connection connection, long activity, long student) throws SQLException {
