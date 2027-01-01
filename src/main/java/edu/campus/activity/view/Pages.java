@@ -18,8 +18,10 @@ public final class Pages {
     private final User user;
     private final String csrf;
     private final String message;
+    private final LocalDateTime previewTime;
 
-    public Pages(String context, User user, String csrf, String message) {
+    public Pages(String context, User user, String csrf, String message, LocalDateTime previewTime) {
+        this.previewTime = previewTime;
         this.context = escape(context);
         this.user = user;
         this.csrf = escape(csrf);
@@ -82,12 +84,12 @@ public final class Pages {
             boolean waiting = activity.queue() == QueueState.WAITING;
             boolean open = !now.isBefore(d.registrationStart()) && now.isBefore(d.registrationEnd());
             String action = "<a class='btn pale' href='" + url + "'>查看详情</a>";
-            if (open && !booked && !waiting && user != null && user.role() == Role.STUDENT) {
+            if (previewTime == null && open && !booked && !waiting && user != null && user.role() == Role.STUDENT) {
                 boolean full = activity.registered() >= d.capacity();
                 action = form(full ? "/join" : "/register", "") + activityField(activity.id())
                         + (full ? "<button class='btn pale'>加入候补" : "<button class='btn'>立即报名") + "</button></form>";
             }
-            if (needsCheckIn(activity, now)) action = "<a class='btn' href='" + url + "'>去签到</a>";
+            if (previewTime == null && needsCheckIn(activity, now)) action = "<a class='btn' href='" + url + "'>去签到</a>";
             String fence = d.fence() == null ? "" : "<p>" + icon("LocateFixed") + "签到码 + 定位 · 半径 "
                     + d.fence().radius() + " 米</p>";
             body.append("""
@@ -236,7 +238,7 @@ public final class Pages {
                     .append("'>").append(state(a, now)).append("</span></div><h3>").append(escape(d.title()))
                     .append("</h3><p>").append(icon("MapPin")).append(escape(d.location()))
                     .append("</p><a class='btn' href='").append(context).append("/app/detail?activityId=")
-                    .append(a.id()).append("'>").append(needsCheckIn(a, now) ? "去签到" : "查看详情")
+                    .append(a.id()).append("'>").append(previewTime == null && needsCheckIn(a, now) ? "去签到" : "查看详情")
                     .append("</a></div>");
         }
         return page("活动日历", html + "</div><a class='alllink' href='" + context + "/app/'>发现更多活动 →</a></aside></div>");
@@ -266,8 +268,17 @@ public final class Pages {
     }
 
     public String login(String destination) {
-        String path = destination.equals("/") ? "/login" : "/login?next=" + destination.substring(1)
-                .replace("?", "&amp;");
+        String path = previewTime == null ? "/login" : "/preview";
+        if (!destination.equals("/")) path += "?next=" + destination.substring(1).replace("?", "&amp;");
+        if (previewTime != null) {
+            return page("角色预览", form(path, "stack form-panel") + """
+                    <p>选择一个视角，无需账号和密码。</p>
+                    <button name="role" value="student">学生 · 查看报名、候补与日历</button>
+                    <button name="role" value="organizer">组织者 · 查看签到名单与评价</button>
+                    <button name="role" value="admin">管理员 · 查看统计与实验验证</button>
+                    </form>
+                    """);
+        }
         return page("登录", form(path, "stack form-panel") + """
                 <label>账号 <input name="username" autocomplete="username" maxlength="40" required></label>
                 <label>密码 <input type="password" name="password" autocomplete="current-password"
@@ -330,11 +341,29 @@ public final class Pages {
                 </section>
                 """.formatted(categories, Geofence.MAX_RADIUS);
         StringBuilder cards = new StringBuilder();
+        if (previewTime != null) {
+            var published = activities.stream().filter(a -> a.status() == Status.APPROVED).toList();
+            StringBuilder shortcuts = new StringBuilder();
+            published.stream().filter(this::livePreview).findFirst().ifPresent(a ->
+                    shortcuts.append(link("/roster?activityId=" + a.id(), "进行中 · 查看签到名单")));
+            published.stream().filter(a -> !a.details().eventEnd().isAfter(previewTime))
+                    .max(Comparator.comparing(a -> a.details().eventEnd())).ifPresent(a ->
+                            shortcuts.append(link("/roster?activityId=" + a.id(), "最近结束 · 查看到场与评价")));
+            activities = activities.stream().sorted(Comparator.comparing(a -> !livePreview(a))).toList();
+            submission = "<div class='preview-links'>" + shortcuts + "</div>"
+                    + "<details class='preview-draft'><summary>查看活动提交表单（只读）</summary>" + submission + "</details>";
+        }
         for (Activity activity : activities) {
-            cards.append(card(activity, activity.status().label,
-                    link("/roster?activityId=" + activity.id(), "签到与报名名单"), true));
+            String roster = previewTime != null && activity.status() != Status.APPROVED ? ""
+                    : link("/roster?activityId=" + activity.id(), "签到与报名名单");
+            cards.append(card(activity, activity.status().label, roster, true));
         }
         return page("活动组织工作台", submission + "<h2 id='submitted'>我提交的活动</h2>" + grid(cards, "暂无提交的活动。"));
+    }
+
+    private boolean livePreview(Activity activity) {
+        return activity.status() == Status.APPROVED && !previewTime.isBefore(activity.details().eventStart())
+                && previewTime.isBefore(activity.details().eventEnd());
     }
 
     public String admin(List<Activity> activities) {
@@ -439,10 +468,12 @@ public final class Pages {
                 <div class="scroll"><table><thead><tr><th scope="col">学生</th><th scope="col">账号</th>
                 <th scope="col">报名时间</th><th scope="col">签到时间</th></tr></thead><tbody>%s</tbody></table></div>
                 """.formatted(rows);
+        String feedback = feedbackSummary(roster.feedback());
+        String actions = previewTime == null ? "<p class='actions'>" + link("/roster?activityId=" + roster.id(), "刷新到场统计")
+                + link("/export?activityId=" + roster.id(), "导出 Excel 名单") + "</p>"
+                : "<p>" + link("/organizer", "返回组织工作台") + "</p>";
         return page("签到与报名名单", "<h2>" + escape(roster.title()) + "</h2>" + checkInPanel(roster, now)
-                + stats + "<p class='actions'>" + link("/roster?activityId=" + roster.id(), "刷新到场统计")
-                + link("/export?activityId=" + roster.id(), "导出 Excel 名单") + "</p>" + content
-                + feedbackSummary(roster.feedback())
+                + stats + actions + (previewTime == null ? content + feedback : feedback + content)
                 + "<p>" + link("/organizer", "返回组织工作台") + "</p>");
     }
 
@@ -460,6 +491,8 @@ public final class Pages {
     }
 
     private String checkInPanel(Roster roster, LocalDateTime now) {
+        if (previewTime != null && roster.status() == Status.APPROVED && !now.isBefore(roster.start())
+                && now.isBefore(roster.end())) return "<p>签到进行中 · 预览不生成真实签到码。</p>";
         if (roster.status() != Status.APPROVED) return "<p>活动尚未通过审核。</p>";
         if (now.isBefore(roster.start())) return "<p>可在 " + time(roster.start()) + " 活动开始后生成签到码。</p>";
         if (!now.isBefore(roster.end())) return "<p>活动已结束，签到已关闭。</p>";
@@ -480,6 +513,17 @@ public final class Pages {
         boolean registered = activity.enrollment() == Enrollment.REGISTERED;
         boolean before = now.isBefore(activity.details().registrationStart());
         boolean after = !now.isBefore(activity.details().registrationEnd());
+        if (previewTime != null && user != null && user.role() == Role.STUDENT && !after) {
+            String hint = activity.queue() == null ? (registered ? "已报名，活动当天请按时到场。" : "")
+                    : switch (activity.queue()) {
+                case PROMOTED -> "有人取消报名，系统已按候补顺序为你补上名额。";
+                case CONFLICT -> "递补时与已报名活动时间冲突，已退出候补，原日程保留。";
+                case WAITING -> "候补第 " + activity.position() + " 位 · 空位按顺序自动递补。";
+                case DISABLED -> "递补时账号已停用，已退出候补。";
+            };
+            if (!hint.isEmpty()) return "<p>" + hint + "</p>"
+                    + link("/calendar?date=" + activity.details().eventStart().toLocalDate(), "查看当日日程");
+        }
         if (registered) {
             if (activity.checkedInAt() != null) {
                 String checked = "<p class='notice'>已签到 · " + PRECISE.format(activity.checkedInAt()) + "</p>";
@@ -498,6 +542,8 @@ public final class Pages {
             if (!now.isBefore(activity.details().eventEnd())) return "<p>活动已结束 · 未签到</p>";
             if (!now.isBefore(activity.details().eventStart())) {
                 boolean fenced = activity.details().fence() != null;
+                if (previewTime != null) return "<p class='notice'>待签到 · "
+                        + (fenced ? "本场需核对签到码和位置。预览不会请求定位。" : "本场需核对签到码。") + "</p>";
                 String action = fenced ? """
                         <p>点击后获取一次位置，将坐标与精度提交给活动系统，仅用于本次判定，不保存个人坐标。</p>
                         <div class="geo-status" role="status"></div>
@@ -522,7 +568,8 @@ public final class Pages {
                 : activity.queue() == QueueState.DISABLED ? "<p>递补时账号已停用，已退出候补。</p>" : "";
         if (before) return "<p>报名尚未开始</p>";
         if (after) return skipped + "<p>报名已截止</p>";
-        if (user == null) return link("/login?next=detail&amp;activityId=" + activity.id(), "登录后报名");
+        if (user == null) return link("/login?next=detail&amp;activityId=" + activity.id(),
+                previewTime == null ? "登录后报名" : "选择预览角色");
         if (user.role() != Role.STUDENT) return "";
         if (activity.registered() >= activity.details().capacity()) {
             return skipped + "<p>报名名额已满。候补不占名额，递补时会再次检查时间冲突。</p>"
@@ -602,21 +649,47 @@ public final class Pages {
     }
 
     public String dashboard(edu.campus.activity.model.Dashboard data) {
-        return page("数据概览", DashboardView.render(data, user.role() == Role.ADMIN, context));
+        boolean admin = user.role() == Role.ADMIN;
+        String shortcuts = previewTime != null && admin ? "<div class='preview-links'>"
+                + link("/experiments", "电子围栏模拟器") + link("/experiments?tab=load", "并发优化对比")
+                + link("/experiments?tab=access", "权限验证") + link("/admin", "查看待审核活动") + "</div>" : "";
+        return page("数据概览", shortcuts + DashboardView.render(data, admin, context));
+    }
+
+    private String previewBar(String title) {
+        String stamp = previewTime.format(DateTimeFormatter.ofPattern("MM月dd日 HH:mm"));
+        String note = "<span>只读预览 · 模拟数据 · " + stamp + " 快照</span>";
+        if (!title.equals("角色预览")) {
+            note += form("/preview", "preview-switch");
+            for (Role role : List.of(Role.STUDENT, Role.ORGANIZER, Role.ADMIN)) {
+                String label = switch (role) {
+                    case STUDENT -> "学生";
+                    case ORGANIZER -> "组织者";
+                    case ADMIN -> "管理员";
+                };
+                note += "<button class='btn' name='role' value='" + role.name().toLowerCase(Locale.ROOT) + "'"
+                        + (user != null && user.role() == role ? " aria-current='true'" : "") + ">" + label + "</button>";
+            }
+            note += "</form>";
+        }
+        return "<div class='preview-note'>" + note + "</div>";
     }
 
     private String page(String title, String content) {
         String brand = "<a class='logo' href='" + context + "/app/home'><img src='" + context
                 + "/assets/brand.svg' alt=''>集趣校园</a>";
         String account = "<div class='user right'>" + (user == null
-                ? "<a class='btn' href='" + context + "/app/login'>登录</a>"
+                ? "<a class='btn' href='" + context + "/app/login'>" + (previewTime == null ? "登录" : "角色预览") + "</a>"
                 : "<img alt='' src='" + context + "/assets/avatar.svg'><span>" + escape(user.name()) + "</span>"
                 + form("/logout", "inline") + "<button>退出</button></form>") + "</div>";
         boolean staff = user != null && user.role() != Role.STUDENT;
         boolean admin = staff && user.role() == Role.ADMIN;
         String notification = message == null ? "" : "<p class='notice' role='status'>" + escape(message) + "</p>";
         String body;
-        if (staff && !List.of("首页", "活动大厅", "活动详情", "登录").contains(title)) {
+        if (previewTime != null) {
+            notification = previewBar(title) + notification;
+        }
+        if (staff && !List.of("首页", "活动大厅", "活动详情", "登录", "角色预览").contains(title)) {
             String menu = nav(title, "数据概览", "/dashboard", "数据概览", "LayoutDashboard");
             if (admin) {
                 menu += nav(title, "全部活动", "/activities", "活动管理", "CalendarDays")
@@ -646,13 +719,13 @@ public final class Pages {
             String heading = List.of("首页", "活动详情", "活动日历").contains(title) ? "" : "<h2>" + title + "</h2>";
             String section = switch (title) {
                 case "活动详情" -> "detailPage";
-                case "登录" -> "student login";
+                case "登录", "角色预览" -> "student login";
                 default -> "student";
             };
             body = "<header><div class='wrap inline'>" + brand + "<nav aria-label='主导航'>" + menu
                     + "</nav>" + account + "</div></header><main class='wrap " + section + "'>"
                     + heading + notification + content + "</main><footer class='wrap'>集趣校园 · 校园活动报名与签到"
-                    + "<a href='" + context + "/location.html'>手机定位试验</a></footer>";
+                    + (previewTime == null ? "<a href='" + context + "/location.html'>手机定位试验</a>" : "") + "</footer>";
         }
         return """
                 <!doctype html>
@@ -675,7 +748,10 @@ public final class Pages {
     }
 
     private String form(String action, String classes) {
-        return "<form method='post' action='" + context + "/app" + action + "' class='" + classes
+        boolean disabled = previewTime != null && !action.equals("/logout")
+                && !action.equals("/preview") && !action.startsWith("/preview?");
+        return "<form " + (disabled ? "inert aria-disabled='true' " : "")
+                + "method='post' action='" + context + "/app" + action + "' class='" + classes
                 + "'><input type='hidden' name='csrf' value='" + csrf + "'>";
     }
 

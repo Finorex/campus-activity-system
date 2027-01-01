@@ -1,6 +1,7 @@
 package edu.campus.activity.service;
 
 import edu.campus.activity.repository.CampusStore;
+import edu.campus.activity.security.Passwords;
 import static edu.campus.activity.model.Campus.*;
 import edu.campus.activity.model.Geofence;
 
@@ -21,10 +22,34 @@ public final class CampusService implements AutoCloseable {
     private static final SecureRandom RANDOM = new SecureRandom();
     private final CampusStore store;
     private final Clock clock;
+    private final Map<Role, User> previewUsers;
 
     public CampusService(Path directory, Clock clock) throws IOException, SQLException {
+        this(new CampusStore(directory, clock), clock, Map.of());
+    }
+
+    private CampusService(CampusStore store, Clock clock, Map<Role, User> previewUsers) {
         this.clock = clock;
-        this.store = new CampusStore(directory, clock);
+        this.store = store;
+        this.previewUsers = previewUsers;
+    }
+
+    public static CampusService preview(Clock clock) throws IOException, SQLException {
+        String temporary = Passwords.token();
+        CampusStore store = CampusStore.preview(clock, temporary);
+        try {
+            return new CampusService(store, clock, Map.of(
+                    Role.STUDENT, store.authenticate("demo-student", temporary),
+                    Role.ORGANIZER, store.authenticate("demo-organizer", temporary),
+                    Role.ADMIN, store.authenticate("demo-admin", temporary)));
+        } catch (SQLException | RuntimeException failure) {
+            store.close();
+            throw failure;
+        }
+    }
+
+    public User previewUser(Role role) {
+        return previewUsers.get(role);
     }
 
     @Override

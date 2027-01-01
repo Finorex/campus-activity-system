@@ -114,6 +114,30 @@ main > h2, .work h2:not(.worktitle h2), #create-title { margin: 8px 0 19px; }
 .notice { margin: 15px 0; border-radius: 7px; color: #0a5d44; }
 .login { width: min(440px, 92%); margin-block: 5vh; }
 .login .form-panel { padding: 30px; }
+.preview-note {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px; margin: 0 0 18px; padding: 11px 16px; border-radius: 10px;
+    color: #205942; background: #e5f4ec; font-size: 14px;
+}
+.preview-switch, .preview-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.preview-switch .btn, .preview-links a {
+    display: inline-flex; align-items: center; justify-content: center;
+    background: #fff; color: #116448; border: 1px solid #cde3d8;
+    border-radius: 8px; padding: 7px 16px; font-size: 14px; font-weight: 600;
+}
+.preview-switch .btn { height: 34px; }
+.preview-switch .btn[aria-current], .preview-switch .btn:hover, .preview-links a:hover {
+    color: #fff; background: #087454; border-color: #087454;
+}
+.preview-links { margin-bottom: 18px; }
+.preview-draft summary { cursor: pointer; color: #176349; margin: 16px 0; }
+@media (max-width: 680px) {
+    .preview-switch { width: 100%; }
+    .preview-switch .btn { flex: 1; padding: 6px; }
+    .preview-note { font-size: 13px; padding: 10px; }
+    .preview-links a { font-size: 13px; padding: 8px; }
+}
+form[inert] button { opacity: .55; }
 .login button, .booking button, .booking > a, .card .stack button { width: 100%; }
 .booking > a { display: block; padding: 11px; text-align: center; border-radius: 9px; background: var(--green); color: white; }
 .booking form button { min-height: 46px; }

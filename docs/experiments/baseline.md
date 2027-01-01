@@ -36,7 +36,7 @@
 
 - [请求明细](results/requests.csv)记录从调用 HTTP 客户端到收到报名响应的耗时，不含预登录、跟随重定向和浏览器渲染。每轮按耗时排序，用第 25 和第 48 个值计算 P50 和 P95。
 - 成功须返回 HTTP 303 并指向个人报名页。HTTP 409 按页面提示区分满员与重复。停止测试服务后，通过 JDBC 查询[数据库名单](results/seats.csv)，按每个活动逐个核对成功学号。四轮名单完全匹配，重复记录均为 0。见[汇总](results/summary.csv)。
-- 原应用的 [changeEnrollment](../../src/main/java/edu/campus/activity/CampusStore.java#L214) 在事务内先锁活动行，随后检查名额并写入。数据库[联合主键](../../src/main/resources/db/schema.sql#L32)约束同一活动的学生编号。本轮保留了已有保护措施，未复现超额问题。
+- 原应用的 [changeEnrollment](https://github.com/Finorex/campus-activity-system/blob/v0.3.0/src/main/java/edu/campus/activity/CampusStore.java#L214) 在事务内先锁活动行，随后检查名额并写入。数据库[联合主键](https://github.com/Finorex/campus-activity-system/blob/v0.3.0/src/main/resources/db/schema.sql#L32)约束同一活动的学生编号。本轮保留了已有保护措施，未复现超额问题。
 
 ## 三、拒绝请求后数据库是否改变
 
@@ -54,7 +54,7 @@
 | 308 | 缺少表单令牌 | 403 | 0 → 0 |
 | 309 | 已报名学生持有效码签到 | 200，跟随跳转后 | 0 → 1，学号 101 |
 
-以上请求的报名与开码记录均未改动。8 个预期拒绝用例全部返回对应提示。成功对照只有目标学生新增一条签到。相关代码见 [Servlet 身份与表单校验](../../src/main/java/edu/campus/activity/ActivityServlet.java#L100)及[签到事务](../../src/main/java/edu/campus/activity/CampusStore.java#L305)。
+以上请求的报名与开码记录均未改动。8 个预期拒绝用例全部返回对应提示。成功对照只有目标学生新增一条签到。相关代码见 [Servlet 身份与表单校验](https://github.com/Finorex/campus-activity-system/blob/v0.3.0/src/main/java/edu/campus/activity/ActivityServlet.java#L100)及[签到事务](https://github.com/Finorex/campus-activity-system/blob/v0.3.0/src/main/java/edu/campus/activity/CampusStore.java#L305)。
 
 ## 四、复跑与现场演示
 

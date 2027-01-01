@@ -48,20 +48,43 @@ public final class CampusStore implements AutoCloseable {
     private final Clock clock;
 
     public CampusStore(Path directory, Clock clock) throws IOException, SQLException {
+        this("jdbc:h2:file:" + Files.createDirectories(directory).resolve("campus").toAbsolutePath()
+                .toString().replace('\\', '/') + ";WRITE_DELAY=0", clock);
+    }
+
+    public static CampusStore preview(Clock clock, String temporary) throws IOException, SQLException {
+        CampusStore store = new CampusStore("jdbc:h2:mem:preview_" + java.util.UUID.randomUUID(), clock);
+        try {
+            store.seedDemo(temporary);
+            store.transact(db -> {
+                PreviewData.populate(db, store.now().withSecond(0).withNano(0));
+                return null;
+            });
+            return store;
+        } catch (SQLException | RuntimeException failure) {
+            store.close();
+            throw failure;
+        }
+    }
+
+    private CampusStore(String url, Clock clock) throws IOException, SQLException {
         this.clock = clock;
-        Path file = Files.createDirectories(directory).resolve("campus").toAbsolutePath();
         JdbcDataSource config = new JdbcDataSource();
-        config.setURL("jdbc:h2:file:" + file.toString().replace('\\', '/') + ";WRITE_DELAY=0");
+        config.setURL(url);
         config.setUser("campus");
-        try (Connection connection = config.getConnection();
+        // Keep the in-memory schema alive on the pool's first connection.
+        source = JdbcConnectionPool.create(config);
+        source.setMaxConnections(24);
+        try (Connection connection = source.getConnection();
              var sql = CampusStore.class.getResourceAsStream("/db/schema.sql")) {
             if (sql == null) throw new IOException("Database schema is missing");
             try (var reader = new InputStreamReader(sql, StandardCharsets.UTF_8)) {
                 RunScript.execute(connection, reader);
             }
+        } catch (IOException | SQLException | RuntimeException failure) {
+            source.dispose();
+            throw failure;
         }
-        source = JdbcConnectionPool.create(config);
-        source.setMaxConnections(24);
     }
 
     @Override
@@ -342,7 +365,7 @@ public final class CampusStore implements AutoCloseable {
         }
     }
 
-    private static void saveContent(Connection db, long id, Content content) throws SQLException {
+    static void saveContent(Connection db, long id, Content content) throws SQLException {
         update(db, """
                 INSERT INTO activity_content(activity_id, host, cover, spot, agenda, notes)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -547,7 +570,7 @@ public final class CampusStore implements AutoCloseable {
         }
     }
 
-    private static long insertActivity(Connection connection, long organizer, Draft draft) throws SQLException {
+    static long insertActivity(Connection connection, long organizer, Draft draft) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""
                 INSERT INTO activities (organizer_id, title, category, location, description, registration_start,
                     registration_end, event_start, event_end, capacity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -598,7 +621,7 @@ public final class CampusStore implements AutoCloseable {
         }
     }
 
-    private static long userId(Connection connection, String username) throws SQLException {
+    static long userId(Connection connection, String username) throws SQLException {
         try (PreparedStatement query = connection.prepareStatement("SELECT id FROM campus_users WHERE username = ?")) {
             query.setString(1, username);
             try (ResultSet rows = query.executeQuery()) {

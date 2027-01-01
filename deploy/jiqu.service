@@ -1,0 +1,28 @@
+[Unit]
+Description=Jiqu Campus read-only preview
+After=network.target
+
+[Service]
+Type=simple
+User=jiqu
+Group=jiqu
+WorkingDirectory=/srv/jiqu
+Environment=CATALINA_HOME=/opt/tomcat
+Environment=CATALINA_BASE=/srv/jiqu
+Environment=CAMPUS_MODE=preview
+Environment="CATALINA_OPTS=-Xms128m -Xmx512m -Djava.awt.headless=true"
+UnsetEnvironment=CAMPUS_DEMO_PASSWORD
+ExecStartPre=/usr/bin/test -r /srv/jiqu/webapps/campus-activity-system.war
+ExecStart=/opt/tomcat/bin/catalina.sh run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/jiqu/logs /srv/jiqu/temp /srv/jiqu/work
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
