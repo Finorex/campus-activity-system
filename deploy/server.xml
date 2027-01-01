@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Dedicated preview instance. Only the local HTTPS reverse proxy talks to this connector. -->
+<Server port="-1">
+  <Listener className="org.apache.catalina.startup.VersionLoggerListener"/>
+  <Listener className="org.apache.catalina.core.JreMemoryLeakPreventionListener"/>
+  <Listener className="org.apache.catalina.core.ThreadLocalLeakPreventionListener"/>
+  <Service name="Catalina">
+    <Connector address="127.0.0.1" port="18081" protocol="HTTP/1.1"
+               scheme="https" secure="true" proxyPort="443"
+               maxThreads="48" maxPostSize="65536" maxParameterCount="64"
+               connectionTimeout="10000"/>
+    <Engine name="Catalina" defaultHost="localhost">
+      <Host name="localhost" appBase="webapps" autoDeploy="false" unpackWARs="false"
+            deployOnStartup="true" deployXML="false">
+        <Valve className="org.apache.catalina.valves.ErrorReportValve"
+               showReport="false" showServerInfo="false"/>
+      </Host>
+    </Engine>
+  </Service>
+</Server>

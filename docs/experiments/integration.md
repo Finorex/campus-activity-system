@@ -10,8 +10,8 @@
 
 - 组织者可在创建活动时选择场地中心和半径。活动和围栏一起保存，未设置围栏的活动沿用原有规则。
 - 学生主动定位后提交签到码与位置。服务器核对身份、活动时间、报名状态及有效码，从数据库读取活动围栏。客户端不能通过修改表单中的半径或开关改变服务器规则。
-- [Geofence.java](../../src/main/java/edu/campus/activity/Geofence.java) 用 Haversine 公式计算距离 d。设报告精度为 a，半径为 r。若 d + a 小于 r，允许继续签到。若 d − a 大于 r，拒绝签到。其余情况提示重新定位。边界容差为 1 毫米。缺少位置、越界坐标、非有限数或非正精度无法通过。
-- [CampusStore.java](../../src/main/java/edu/campus/activity/CampusStore.java) 在活动行锁和签到事务内判定。学生坐标和精度不写入数据库。浏览器位置属于客户端输入，无法单独证明本人在场。
+- [Geofence.java](https://github.com/Finorex/campus-activity-system/blob/v0.4.0/src/main/java/edu/campus/activity/Geofence.java) 用 Haversine 公式计算距离 d。设报告精度为 a，半径为 r。若 d + a 小于 r，允许继续签到。若 d − a 大于 r，拒绝签到。其余情况提示重新定位。边界容差为 1 毫米。缺少位置、越界坐标、非有限数或非正精度无法通过。
+- [CampusStore.java](https://github.com/Finorex/campus-activity-system/blob/v0.4.0/src/main/java/edu/campus/activity/CampusStore.java) 在活动行锁和签到事务内判定。学生坐标和精度不写入数据库。浏览器位置属于客户端输入，无法单独证明本人在场。
 
 | 正式接口场景 | 数量 | 预期及实测 | 数据库核对 |
 | --- | ---: | --- | --- |
@@ -22,7 +22,7 @@
 
 **同一活动重试**　活动 412 的半径为 100 米。模拟距离 60 米、精度 67.3 米时，估算范围可到 127.3 米，系统提示重试。随后提交非有限或超范围的纬度也被拒绝，名单仍是 0/1。保持坐标和签到码不变，只将精度改为 20.3 米，签到成功。再次提交返回 409，名单与数据库均为 1 条。另用固定时钟验证自定义非零中心和 135 米半径，从发布、审核、报名到重试成功均通过。
 
-核对 [11 个输入](integration/geofence.csv)、[HTTP 结果](integration/fence-http.csv)、[权限结果](integration/permissions.csv)、[数据库前后状态](integration/state.csv)与[回归输出](integration/release.txt)。9 个原有权限场景全部通过。独立 Chrome [浏览器测试](../../tests/GeofenceBrowser.html)用模拟位置验证表单取值、拒绝、超时、恢复和防重复提交。本机临时证书测试中，HTTPS 登录页、围栏脚本与健康接口均通过证书校验并返回 200。[手机真实签到](phone-checkin.md)通过回环端口转发完成，组织者端显示 1/1。真机直连完整 HTTPS 应用仍待验证，操作见 [README](../../README.md#演示电子围栏)。
+核对 [11 个输入](integration/geofence.csv)、[HTTP 结果](integration/fence-http.csv)、[权限结果](integration/permissions.csv)、[数据库前后状态](integration/state.csv)与[回归输出](integration/release.txt)。9 个原有权限场景全部通过。独立 Chrome [浏览器测试](../../tests/GeofenceBrowser.html)用模拟位置验证表单取值、拒绝、超时、恢复和防重复提交。本机临时证书测试中，HTTPS 登录页、围栏脚本与健康接口均通过证书校验并返回 200。[手机真实签到](phone-checkin.md)通过回环端口转发完成，组织者端显示 1/1。后续已完成[真机 HTTPS 直连](phone-https.md)，操作见[本地指南](../local-guide.md#演示电子围栏)。
 
 ## 二、多少人同时报名时开始变慢
 

@@ -5,3 +5,17 @@
 .env.*
 !.env.example
 *.log
+*.mv.db
+*.trace.db
+*.lock.db
+*.temp.db
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.war
+*.crt
+*.cer
+*.xlsx

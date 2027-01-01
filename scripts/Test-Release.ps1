@@ -36,8 +36,10 @@ $classes = Join-Path $data 'test-classes'
 $source = Join-Path $project 'src/main/java'
 if (!$H2Jar) { $H2Jar = Join-Path $project 'target/dependencies/h2-2.4.240.jar' }
 $classpath = @($classes, (Join-Path $project 'src/main/resources'), $H2Jar) -join [IO.Path]::PathSeparator
-& javac --release 17 -encoding UTF-8 -cp $classpath -sourcepath $source -d $classes (Join-Path $project 'tests/CheckInCheck.java') (Join-Path $project 'tests/EnrollmentCheck.java')
+& javac --release 17 -encoding UTF-8 -cp $classpath -sourcepath $source -d $classes (Join-Path $project 'tests/CheckInCheck.java') (Join-Path $project 'tests/EnrollmentCheck.java') (Join-Path $project 'tests/LoginThrottleCheck.java')
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the release tests.' }
+& java -cp $classpath edu.campus.activity.LoginThrottleCheck
+if ($LASTEXITCODE -ne 0) { throw 'Login throttling test failed.' }
 
 $server = $null
 try {
@@ -46,6 +48,15 @@ try {
     & (Join-Path $PSScriptRoot 'Test-Smoke.ps1') -BaseUrl "$($server.Base)/"
 
     $guest = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+    $form = Get-Page '/login' $guest
+    Assert-Page (Send-Form '/preview' $guest $form @{role='admin'}) 404 '未找到此操作'
+    $invalid = @{username='unregistered';password=$demoPassword}
+    1..5 | ForEach-Object { Assert-Page (Send-Form '/login' $guest $form $invalid) 401 '账号或密码不正确' }
+    $invalid.username = 'UNREGISTERED'
+    $limited = Send-Form '/login' $guest $form $invalid
+    Assert-Page $limited 429 '登录尝试过于频繁'
+    if ($limited.Headers['Retry-After'] -notcontains '60') { throw 'Retry-After missing.' }
+    Write-Host 'PASS: local mode refuses role preview, rate-limits repeated login failures.'
     Assert-Page (Get-Page '/admin' $guest) 401 '请先登录'
     $organizer = Open-Account 'demo-organizer' '活动组织工作台'
     $admin = Open-Account 'demo-admin' '活动审核工作台'
@@ -345,3 +356,4 @@ try {
 if ($LASTEXITCODE -ne 0) { throw 'Check-in boundary or concurrency test failed.' }
 & java -cp $classpath edu.campus.activity.EnrollmentCheck (Join-Path $data 'enrollment-db')
 if ($LASTEXITCODE -ne 0) { throw 'Waitlist, scheduling or rating test failed.' }
+& (Join-Path $project 'tests/Test-Preview.ps1') -TomcatHome $tomcat -H2Jar $H2Jar

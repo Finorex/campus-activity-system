@@ -4,6 +4,7 @@ import edu.campus.activity.service.CampusService;
 import edu.campus.activity.service.ExperimentService;
 import edu.campus.activity.service.EnrollmentService;
 import edu.campus.activity.security.Passwords;
+import edu.campus.activity.security.LoginThrottle;
 import edu.campus.activity.view.Pages;
 import edu.campus.activity.view.RosterExport;
 
@@ -30,18 +31,30 @@ import edu.campus.activity.model.Geofence;
 
 public final class ActivityServlet extends HttpServlet {
     private static final Clock CAMPUS_TIME = Clock.system(ZoneId.of("Asia/Shanghai"));
+    private final LoginThrottle logins = new LoginThrottle(CAMPUS_TIME);
+    private Clock clock = CAMPUS_TIME;
+    private boolean preview;
     private transient CampusService service;
     private final ExperimentService experiments = new ExperimentService();
 
     @Override
     public void init() throws ServletException {
-        String configured = System.getProperty("campus.dataDir");
-        Path directory = configured == null
-                ? Path.of(System.getProperty("catalina.base", "."), "data", "campus-activity")
-                : Path.of(configured);
+        String mode = System.getenv("CAMPUS_MODE");
+        if (mode != null && !"local".equals(mode) && !"preview".equals(mode))
+            throw new ServletException("CAMPUS_MODE must be local or preview");
+        preview = "preview".equals(mode);
         try {
-            service = new CampusService(directory, CAMPUS_TIME);
-            service.seedDemo(System.getenv("CAMPUS_DEMO_PASSWORD"));
+            if (preview) {
+                clock = Clock.fixed(CAMPUS_TIME.instant(), CAMPUS_TIME.getZone());
+                service = CampusService.preview(clock);
+            } else {
+                String configured = System.getProperty("campus.dataDir");
+                Path directory = configured == null
+                        ? Path.of(System.getProperty("catalina.base", "."), "data", "campus-activity")
+                        : Path.of(configured);
+                service = new CampusService(directory, clock);
+                service.seedDemo(System.getenv("CAMPUS_DEMO_PASSWORD"));
+            }
         } catch (IOException | SQLException | IllegalArgumentException failure) {
             if (service != null) service.close();
             throw new ServletException("Could not initialize campus activity data", failure);
@@ -67,6 +80,8 @@ public final class ActivityServlet extends HttpServlet {
             throws IOException, ServletException {
         request.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("Permissions-Policy", preview ? "geolocation=()" : "geolocation=(self)");
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
@@ -91,7 +106,7 @@ public final class ActivityServlet extends HttpServlet {
             throws SQLException, IOException, Problem {
         User user = currentUser(request);
         Pages pages = pages(request);
-        LocalDateTime now = LocalDateTime.now(CAMPUS_TIME);
+        LocalDateTime now = LocalDateTime.now(clock);
         String route = route(request);
         if (route.equals("/api/geofence")) {
             require(user, Role.ADMIN);
@@ -99,6 +114,7 @@ public final class ActivityServlet extends HttpServlet {
             return;
         }
         if (route.equals("/export")) {
+            if (preview) throw new Problem(403, "只读预览不支持导出名单。", "/");
             Roster roster = ownedRoster(request, user);
             response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
             response.setHeader("Content-Disposition", "attachment; filename=roster-" + roster.id() + ".xlsx");
@@ -213,25 +229,45 @@ public final class ActivityServlet extends HttpServlet {
     private void dispatchPost(HttpServletRequest request, HttpServletResponse response) throws SQLException, Problem {
         String route = route(request);
         User user = currentUser(request);
+        if (preview && !route.equals("/preview") && !route.equals("/logout"))
+            throw new Problem(403, "只读预览不支持此操作。", "/");
+        if (!preview && route.equals("/preview"))
+            throw new Problem(404, "未找到此操作。", "/");
         verifyCsrf(request);
         switch (route) {
-            case "/login" -> {
-                String username = field(request, "username", 40, "/login").toLowerCase(Locale.ROOT);
-                String password = request.getParameter("password");
-                if (password == null || password.length() > 128) {
-                    throw new Problem(400, "请填写有效的账号和密码。", "/login");
-                }
+            case "/login", "/preview" -> {
                 String destination = studentLanding(request);
-                User signedIn = service.authenticate(username, password);
-                if (signedIn == null) throw new Problem(401, "账号或密码不正确。", "/login");
+                User signedIn;
+                if (preview) {
+                    Role role = switch (field(request, "role", 12, "/login")) {
+                        case "student" -> Role.STUDENT;
+                        case "organizer" -> Role.ORGANIZER;
+                        case "admin" -> Role.ADMIN;
+                        default -> throw new Problem(400, "请选择预览角色。", "/login");
+                    };
+                    signedIn = service.previewUser(role);
+                } else {
+                    String username = field(request, "username", 40, "/login").toLowerCase(Locale.ROOT);
+                    String password = request.getParameter("password");
+                    if (password == null || password.length() > 128)
+                        throw new Problem(400, "请填写有效的账号和密码。", "/login");
+                    LoginThrottle.Attempt attempt = logins.acquire(username, request.getRemoteAddr());
+                    if (attempt == null) {
+                        response.setHeader("Retry-After", "60");
+                        throw new Problem(429, "登录尝试过于频繁，请在一分钟后重试。", "/login");
+                    }
+                    signedIn = service.authenticate(username, password);
+                    if (signedIn == null) throw new Problem(401, "账号或密码不正确。", "/login");
+                    attempt.succeeded();
+                }
                 request.changeSessionId();
                 HttpSession session = request.getSession();
-                session.setAttribute("user", signedIn);
+                session.setAttribute(preview ? "previewUser" : "user", signedIn);
                 session.setAttribute("csrf", Passwords.token());
                 String landing = switch (signedIn.role()) {
-                    case STUDENT -> destination;
+                    case STUDENT -> preview && destination.equals("/") ? "/registrations" : destination;
                     case ORGANIZER -> "/organizer";
-                    case ADMIN -> "/admin";
+                    case ADMIN -> preview ? "/dashboard" : "/admin";
                 };
                 redirect(request, response, landing, "");
             }
@@ -442,9 +478,9 @@ public final class ActivityServlet extends HttpServlet {
         return user;
     }
 
-    private static User currentUser(HttpServletRequest request) {
+    private User currentUser(HttpServletRequest request) {
         HttpSession session = request.getSession(false);
-        return session == null ? null : (User) session.getAttribute("user");
+        return session == null ? null : (User) session.getAttribute(preview ? "previewUser" : "user");
     }
 
     private static void verifyCsrf(HttpServletRequest request) throws Problem {
@@ -457,7 +493,7 @@ public final class ActivityServlet extends HttpServlet {
         }
     }
 
-    private static Pages pages(HttpServletRequest request) {
+    private Pages pages(HttpServletRequest request) {
         HttpSession session = request.getSession();
         String csrf = (String) session.getAttribute("csrf");
         if (csrf == null) {
@@ -466,7 +502,8 @@ public final class ActivityServlet extends HttpServlet {
         }
         String message = (String) session.getAttribute("message");
         session.removeAttribute("message");
-        return new Pages(request.getContextPath(), currentUser(request), csrf, message);
+        return new Pages(request.getContextPath(), currentUser(request), csrf, message,
+                preview ? LocalDateTime.now(clock) : null);
     }
 
     private static String route(HttpServletRequest request) {

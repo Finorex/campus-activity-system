@@ -1,5 +1,5 @@
 # Shared by the release and experiment runners. Both supply an isolated data directory.
-function Start-TestServer {
+function Start-TestServer([ValidateSet('local', 'preview')] [string]$Mode = 'local') {
     $portFinder = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $portFinder.Start()
     try { $port = $portFinder.LocalEndpoint.Port } finally { $portFinder.Stop() }
@@ -18,7 +18,12 @@ function Start-TestServer {
         $info.ArgumentList.Add('-H2Jar')
         $info.ArgumentList.Add($H2Jar)
     }
-    $info.Environment['CAMPUS_DEMO_PASSWORD'] = $demoPassword
+    $info.Environment['CAMPUS_MODE'] = $Mode
+    if ($Mode -eq 'preview') {
+        $null = $info.Environment.Remove('CAMPUS_DEMO_PASSWORD')
+    } else {
+        $info.Environment['CAMPUS_DEMO_PASSWORD'] = $demoPassword
+    }
     $worker = [Diagnostics.Process]::Start($info)
     return @{
         Process = $worker
